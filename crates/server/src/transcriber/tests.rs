@@ -217,7 +217,10 @@ fn a_missing_model_and_a_call_without_a_clip_both_show_on_the_face() {
     for clip in [Some(Bytes::from(make_wav(16_000, 1, &[], None))), None] {
         let job = Job {
             node: "tx".to_owned(),
-            model: SpeechModel::ParakeetTdtV3,
+            settings: TranscriberParams {
+                model: SpeechModel::ParakeetTdtV3,
+                ..TranscriberParams::default()
+            },
             record: record("trunk"),
             clip,
         };
@@ -262,5 +265,41 @@ async fn events_lost_upstream_are_not_counted_as_dropped_clips() {
     assert_eq!(
         statuses["tx"].dropped, 0,
         "an ADS-B burst showed as clips this transcriber dropped"
+    );
+}
+
+#[test]
+fn a_model_that_tells_the_language_itself_cannot_be_told_one() {
+    let state = state_over(Arc::new(Store::open(None).expect("store")));
+    let graph = PatchGraph {
+        nodes: vec![node("tx", "transcriber")],
+        edges: Vec::new(),
+    };
+    state.transcribers.follow(&state.engine, &graph);
+    let worker = Worker {
+        engine: state.engine.clone(),
+        hub: state.transcribers.clone(),
+        models: Arc::new(SpeechModels::default()),
+    };
+    let (jobs, queue) = mpsc::sync_channel(1);
+    jobs.send(Job {
+        node: "tx".to_owned(),
+        settings: TranscriberParams {
+            model: SpeechModel::ParakeetTdtV3,
+            language: sdrmm_wire::SpeechLanguage::German,
+        },
+        record: record("trunk"),
+        clip: Some(Bytes::from(make_wav(16_000, 1, &[], None))),
+    })
+    .expect("queued");
+    drop(jobs);
+
+    worker.run(&queue);
+
+    let statuses = locked(&state.transcribers.statuses);
+    assert_eq!(
+        statuses["tx"].error.as_deref(),
+        Some("Parakeet v3 is not downloaded"),
+        "the missing model comes first, the language once it is there"
     );
 }

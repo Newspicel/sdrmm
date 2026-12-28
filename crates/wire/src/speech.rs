@@ -130,10 +130,110 @@ pub struct SpeechModelsResponse {
     pub models: Vec<SpeechModelStatus>,
 }
 
+/// A language a speech model is told to expect, where it takes one.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeechLanguage {
+    /// The model tells the language from the speech itself.
+    #[default]
+    Auto,
+    Arabic,
+    Dutch,
+    English,
+    French,
+    German,
+    Greek,
+    Italian,
+    Japanese,
+    Korean,
+    Mandarin,
+    Polish,
+    Portuguese,
+    Spanish,
+    Vietnamese,
+}
+
+impl SpeechLanguage {
+    pub const ALL: [Self; 15] = [
+        Self::Auto,
+        Self::Arabic,
+        Self::Dutch,
+        Self::English,
+        Self::French,
+        Self::German,
+        Self::Greek,
+        Self::Italian,
+        Self::Japanese,
+        Self::Korean,
+        Self::Mandarin,
+        Self::Polish,
+        Self::Portuguese,
+        Self::Spanish,
+        Self::Vietnamese,
+    ];
+
+    /// The code a model knows this language by, or none where the model is to tell.
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Arabic => Some("ar"),
+            Self::Dutch => Some("nl"),
+            Self::English => Some("en"),
+            Self::French => Some("fr"),
+            Self::German => Some("de"),
+            Self::Greek => Some("el"),
+            Self::Italian => Some("it"),
+            Self::Japanese => Some("ja"),
+            Self::Korean => Some("ko"),
+            Self::Mandarin => Some("zh"),
+            Self::Polish => Some("pl"),
+            Self::Portuguese => Some("pt"),
+            Self::Spanish => Some("es"),
+            Self::Vietnamese => Some("vi"),
+        }
+    }
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Arabic => "Arabic",
+            Self::Dutch => "Dutch",
+            Self::English => "English",
+            Self::French => "French",
+            Self::German => "German",
+            Self::Greek => "Greek",
+            Self::Italian => "Italian",
+            Self::Japanese => "Japanese",
+            Self::Korean => "Korean",
+            Self::Mandarin => "Mandarin",
+            Self::Polish => "Polish",
+            Self::Portuguese => "Portuguese",
+            Self::Spanish => "Spanish",
+            Self::Vietnamese => "Vietnamese",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct TranscriberParams {
     pub model: SpeechModel,
+    pub language: SpeechLanguage,
 }
 
 impl TranscriberParams {
@@ -151,6 +251,17 @@ impl TranscriberParams {
                 },
             )
             .title("The speech model that writes the text"),
+            SettingField::new(
+                "language",
+                "Language",
+                Control::Choice {
+                    options: SpeechLanguage::ALL
+                        .into_iter()
+                        .map(|language| ParamOption::new(language, language.label()))
+                        .collect(),
+                },
+            )
+            .title("The language the model is told to expect, where it takes one"),
         ]
     }
 }
@@ -166,6 +277,8 @@ pub struct TranscriberNode {
 pub struct TranscriberStatus {
     pub node: String,
     pub model: SpeechModel,
+    #[serde(default)]
+    pub language: SpeechLanguage,
     pub queued: u64,
     pub done: u64,
     pub dropped: u64,
@@ -228,6 +341,17 @@ mod tests {
         let status = TranscriberStatus::default().with_readouts();
         let keys: Vec<&str> = status.readouts.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["queued", "done", "dropped", "took"]);
+    }
+
+    #[test]
+    fn the_language_dropdown_offers_auto_and_every_language() {
+        let form = TranscriberParams::form();
+        let Control::Choice { options } = &form[1].control else {
+            panic!("language is a dropdown");
+        };
+        assert_eq!(options.len(), SpeechLanguage::ALL.len());
+        assert_eq!(SpeechLanguage::default().code(), None);
+        assert_eq!(SpeechLanguage::German.code(), Some("de"));
     }
 
     #[test]

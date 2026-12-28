@@ -28656,6 +28656,27 @@
           "finished"
         ]
       },
+      "SpeechLanguage": {
+        "type": "string",
+        "description": "A language a speech model is told to expect, where it takes one.",
+        "enum": [
+          "auto",
+          "arabic",
+          "dutch",
+          "english",
+          "french",
+          "german",
+          "greek",
+          "italian",
+          "japanese",
+          "korean",
+          "mandarin",
+          "polish",
+          "portuguese",
+          "spanish",
+          "vietnamese"
+        ]
+      },
       "SpeechModel": {
         "type": "string",
         "enum": [
@@ -30324,6 +30345,10 @@
       "TranscriberParams": {
         "type": "object",
         "properties": {
+          "language": {
+            "$ref": "#/components/schemas/SpeechLanguage",
+            "default": "auto"
+          },
           "model": {
             "$ref": "#/components/schemas/SpeechModel",
             "default": "parakeet-tdt-0.6b-v3"
@@ -30356,6 +30381,9 @@
               "string",
               "null"
             ]
+          },
+          "language": {
+            "$ref": "#/components/schemas/SpeechLanguage"
           },
           "model": {
             "$ref": "#/components/schemas/SpeechModel"
@@ -31029,6 +31057,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "repeating": {
+            "type": "boolean",
+            "description": "Another channel of this system carries the call heard here, so this one's audio stays\nquiet and the call is the other channel's."
           },
           "slot": {
             "type": [

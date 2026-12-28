@@ -8020,6 +8020,11 @@ export interface components {
          * @enum {string}
          */
         SpectrumTake: "shown" | "finished";
+        /**
+         * @description A language a speech model is told to expect, where it takes one.
+         * @enum {string}
+         */
+        SpeechLanguage: "auto" | "arabic" | "dutch" | "english" | "french" | "german" | "greek" | "italian" | "japanese" | "korean" | "mandarin" | "polish" | "portuguese" | "spanish" | "vietnamese";
         /** @enum {string} */
         SpeechModel: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-0.6b-v3-atc" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0";
         SpeechModelsResponse: {
@@ -8482,6 +8487,8 @@ export interface components {
             settings?: components["schemas"]["TranscriberParams"];
         };
         TranscriberParams: {
+            /** @default auto */
+            language: components["schemas"]["SpeechLanguage"];
             /** @default parakeet-tdt-0.6b-v3 */
             model: components["schemas"]["SpeechModel"];
         };
@@ -8492,6 +8499,7 @@ export interface components {
             /** Format: int64 */
             dropped: number;
             error?: string | null;
+            language?: components["schemas"]["SpeechLanguage"];
             model: components["schemas"]["SpeechModel"];
             node: string;
             /** Format: int64 */
@@ -8757,6 +8765,11 @@ export interface components {
             group_call?: boolean | null;
             /** Format: int32 */
             logical_channel?: number | null;
+            /**
+             * @description Another channel of this system carries the call heard here, so this one's audio stays
+             *     quiet and the call is the other channel's.
+             */
+            repeating?: boolean;
             /**
              * Format: int32
              * @description The timeslot, on a protocol that shares a carrier between calls.

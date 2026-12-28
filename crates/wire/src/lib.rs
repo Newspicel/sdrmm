@@ -308,8 +308,8 @@ pub use spectrometer::{
     SpectrometerParams, SpectrometerStatus, SpectrumQuery, SpectrumTake,
 };
 pub use speech::{
-    SPEECH_MODELS_PREFIX, SPEECH_MODELS_URL, SpeechModel, SpeechModelStatus, SpeechModelsResponse,
-    TranscriberNode, TranscriberParams, TranscriberStatus,
+    SPEECH_MODELS_PREFIX, SPEECH_MODELS_URL, SpeechLanguage, SpeechModel, SpeechModelStatus,
+    SpeechModelsResponse, TranscriberNode, TranscriberParams, TranscriberStatus,
 };
 pub use star_tracker::{SkyTarget, StarTrackerNode, StarTrackerParams, StarTrackerStatus};
 pub use state::{

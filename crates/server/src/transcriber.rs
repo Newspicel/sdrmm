@@ -14,7 +14,8 @@ use sdrmm_device::schedule::{self, Latency};
 use sdrmm_dsp::audio::{downmix::mono_mix, speech::to_model_rate};
 use sdrmm_engine::Engine;
 use sdrmm_wire::{
-    DecodedRecord, EventOrigin, NodeBody, PatchGraph, ServerEvent, SpeechModel, TranscriberStatus,
+    DecodedRecord, EventOrigin, NodeBody, PatchGraph, ServerEvent, SpeechModel, TranscriberParams,
+    TranscriberStatus,
 };
 use serde_json::Value;
 use tokio::sync::{
@@ -33,7 +34,7 @@ const MAX_THREADS: usize = 8;
 
 struct Job {
     node: String,
-    model: SpeechModel,
+    settings: TranscriberParams,
     record: DecodedRecord,
     clip: Option<Bytes>,
 }
@@ -63,27 +64,31 @@ impl TranscriberHub {
             .collect()
     }
 
-    /// The transcriber nodes in `graph` and the model each runs.
-    fn follow(&self, engine: &Engine, graph: &PatchGraph) -> HashMap<String, SpeechModel> {
-        let nodes: HashMap<String, SpeechModel> = graph
+    /// The transcriber nodes in `graph` and the settings each runs.
+    fn follow(&self, engine: &Engine, graph: &PatchGraph) -> HashMap<String, TranscriberParams> {
+        let nodes: HashMap<String, TranscriberParams> = graph
             .nodes
             .iter()
             .filter_map(|node| match &node.body {
-                NodeBody::Transcriber(body) => Some((node.id.clone(), body.settings.model)),
+                NodeBody::Transcriber(body) => Some((node.id.clone(), body.settings.clone())),
                 _ => None,
             })
             .collect();
         let mut statuses = locked(&self.statuses);
         statuses.retain(|node, _| nodes.contains_key(node));
-        for (node, &model) in &nodes {
+        for (node, settings) in &nodes {
             let status = statuses
                 .entry(node.clone())
                 .or_insert_with(|| TranscriberStatus {
                     node: node.clone(),
                     ..TranscriberStatus::default()
                 });
-            if status.readouts.is_empty() || status.model != model {
-                status.model = model;
+            if status.readouts.is_empty()
+                || status.model != settings.model
+                || status.language != settings.language
+            {
+                status.model = settings.model;
+                status.language = settings.language;
                 *status = status.clone().with_readouts();
                 announce(engine, status);
             }
@@ -145,7 +150,7 @@ struct Feed {
     models: Arc<SpeechModels>,
     calls: Arc<Calls>,
     jobs: SyncSender<Job>,
-    nodes: HashMap<String, SpeechModel>,
+    nodes: HashMap<String, TranscriberParams>,
 }
 
 impl Feed {
@@ -181,7 +186,7 @@ impl Feed {
 
     fn hear(&self, record: &DecodedRecord) {
         for sink in &record.sinks {
-            let Some(&model) = self.nodes.get(sink) else {
+            let Some(settings) = self.nodes.get(sink) else {
                 continue;
             };
             let clip = record
@@ -191,7 +196,7 @@ impl Feed {
                 .and_then(|audio| self.calls.event_audio(&audio));
             let job = Job {
                 node: sink.clone(),
-                model,
+                settings: settings.clone(),
                 record: record.clone(),
                 clip,
             };
@@ -230,7 +235,7 @@ impl Worker {
             let started = Instant::now();
             let mut record = job.record;
             let outcome = job.clip.as_deref().map(|wav| {
-                self.transcribe(job.model, wav, threads)
+                self.transcribe(&job.settings, wav, threads)
                     .map(|text| with_transcript(&mut record, text))
             });
             let took_ms = started.elapsed().as_millis() as u64;
@@ -251,12 +256,30 @@ impl Worker {
         }
     }
 
-    fn transcribe(&self, model: SpeechModel, wav: &[u8], threads: usize) -> Result<String, String> {
-        let recogniser = self.models.load(model)?;
+    fn transcribe(
+        &self,
+        settings: &TranscriberParams,
+        wav: &[u8],
+        threads: usize,
+    ) -> Result<String, String> {
+        let recogniser = self.models.load(settings.model)?;
+        let language = settings.language.code();
+        if let Some(code) = language
+            && !recogniser
+                .languages()
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(code))
+        {
+            return Err(format!(
+                "{} cannot be told a language, it tells {} itself",
+                settings.model.label(),
+                settings.language.label()
+            ));
+        }
         let (rate, pcm) = wav_pcm(wav)?;
         let pcm = to_model_rate(&pcm, rate).map_err(|error| error.to_string())?;
         recogniser
-            .transcribe(&pcm, threads)
+            .transcribe_in(&pcm, threads, language)
             .map_err(|error| error.to_string())
     }
 }

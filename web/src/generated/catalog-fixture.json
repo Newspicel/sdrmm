@@ -3769,7 +3769,8 @@
         "kind": "transcriber",
         "data": {
           "settings": {
-            "model": "parakeet-tdt-0.6b-v3"
+            "model": "parakeet-tdt-0.6b-v3",
+            "language": "auto"
           }
         }
       },
@@ -3800,6 +3801,76 @@
                 "value": "cohere-transcribe-2.0",
                 "label": "Cohere 2",
                 "title": "14 languages, slower, more accurate"
+              }
+            ]
+          }
+        },
+        {
+          "key": "language",
+          "label": "Language",
+          "title": "The language the model is told to expect, where it takes one",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "auto",
+                "label": "Auto"
+              },
+              {
+                "value": "arabic",
+                "label": "Arabic"
+              },
+              {
+                "value": "dutch",
+                "label": "Dutch"
+              },
+              {
+                "value": "english",
+                "label": "English"
+              },
+              {
+                "value": "french",
+                "label": "French"
+              },
+              {
+                "value": "german",
+                "label": "German"
+              },
+              {
+                "value": "greek",
+                "label": "Greek"
+              },
+              {
+                "value": "italian",
+                "label": "Italian"
+              },
+              {
+                "value": "japanese",
+                "label": "Japanese"
+              },
+              {
+                "value": "korean",
+                "label": "Korean"
+              },
+              {
+                "value": "mandarin",
+                "label": "Mandarin"
+              },
+              {
+                "value": "polish",
+                "label": "Polish"
+              },
+              {
+                "value": "portuguese",
+                "label": "Portuguese"
+              },
+              {
+                "value": "spanish",
+                "label": "Spanish"
+              },
+              {
+                "value": "vietnamese",
+                "label": "Vietnamese"
               }
             ]
           }
