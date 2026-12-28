@@ -342,6 +342,30 @@
     ]
   },
   {
+    "id": "drone-remote-id-ocusync",
+    "name": "Drone Remote ID · DJI OcuSync",
+    "description": "DJI drones by their OcuSync DroneID.",
+    "explainer": "Older DJI drones send serial, position and pilot in the clear. O4 drones encrypt them and show as a session. Drones hop, so wait a few seconds, or retune to 2399.5, 2414.5, 2444.5, 2459.5, 5756.5, 5776.5, 5796.5 or 5816.5 MHz.",
+    "center_hz": 2429500000.0,
+    "sample_rate": 15360000.0,
+    "channels": [
+      {
+        "frequency_hz": 2429500000.0,
+        "params": {
+          "type": "remote_id",
+          "settings": {
+            "link": "ocu_sync"
+          }
+        },
+        "sinks": [
+          "map",
+          "log",
+          "readout"
+        ]
+      }
+    ]
+  },
+  {
     "id": "ble-devices",
     "name": "BLE devices",
     "description": "Bluetooth LE devices, beacons and trackers.",

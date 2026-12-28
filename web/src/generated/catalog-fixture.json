@@ -5234,12 +5234,14 @@
           "type": "table",
           "columns": [
             "uas_id",
+            "model",
             "type",
             "height",
             "speed",
             "pilot_distance",
             "operator",
             "link",
+            "encryption",
             "level"
           ]
         }

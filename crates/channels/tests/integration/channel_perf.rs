@@ -354,8 +354,14 @@ fn gsm_allocates_nothing_while_it_tracks_a_quiet_cell() {
 
 fn remote_id_settings(link: RemoteIdLink) -> ChannelSettings {
     ChannelSettings {
-        params: ChannelParams::new("remote_id", &RemoteIdParams { link })
-            .expect("remote_id settings"),
+        params: ChannelParams::new(
+            "remote_id",
+            &RemoteIdParams {
+                link,
+                ..RemoteIdParams::default()
+            },
+        )
+        .expect("remote_id settings"),
         ..sdrmm_decoder::default_settings("remote_id").expect("settings")
     }
 }
@@ -419,12 +425,13 @@ fn remote_id_allocates_nothing_on_a_busy_channel_without_remote_id() {
         RemoteIdLink::Bluetooth,
         RemoteIdLink::BluetoothBand,
         RemoteIdLink::Wifi,
+        RemoteIdLink::OcuSync,
     ] {
         let settings = remote_id_settings(link);
         let rate = sdrmm_decoder::input_rate(&settings.params);
         let mut rx = sdrmm_decoder::create(ChannelCtx::at(rate), &settings).expect("receiver");
         let iq = match link {
-            RemoteIdLink::Wifi => busy_wifi(rate),
+            RemoteIdLink::Wifi | RemoteIdLink::OcuSync => busy_wifi(rate),
             _ => busy_bluetooth(rate, link == RemoteIdLink::BluetoothBand),
         };
         let mut outputs = ChannelOutputs::default();
@@ -440,6 +447,7 @@ fn remote_id_allocates_nothing_while_every_link_searches() {
         RemoteIdLink::Bluetooth,
         RemoteIdLink::BluetoothBand,
         RemoteIdLink::Wifi,
+        RemoteIdLink::OcuSync,
     ] {
         let settings = remote_id_settings(link);
         let rate = sdrmm_decoder::input_rate(&settings.params);

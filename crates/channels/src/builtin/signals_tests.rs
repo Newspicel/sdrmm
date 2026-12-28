@@ -114,6 +114,7 @@ fn the_generator_offers_every_signal_the_decoders_bring() {
         "lorawan",
         "remote_id_bluetooth",
         "remote_id_wifi",
+        "remote_id_ocusync",
         "ble_beacons",
         "ism_24",
         "per_frames",

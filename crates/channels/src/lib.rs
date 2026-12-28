@@ -324,9 +324,10 @@ pub use radiosonde::{
     DEFAULT_SONDE_BURST_M, RadiosondeFrame, RadiosondeParams, SondeForecast, SondeType,
 };
 pub use remote_id::{
-    AuthType, EuCategory, EuClassification, HeightReference, OperatorLocationType, RemoteIdFrame,
-    RemoteIdLink, RemoteIdLocation, RemoteIdMessage, RemoteIdParams, RemoteIdPhy, RemoteIdSystem,
-    RemoteIdTransport, UaStatus, UaType, UasIdType, WIDE_RATE_HZ, WIFI_CHANNEL_WIDTH_HZ,
+    AuthType, DjiDetails, DroneIdKey, DroneIdSeal, EuCategory, EuClassification, HeightReference,
+    OperatorLocationType, RemoteIdFrame, RemoteIdLink, RemoteIdLocation, RemoteIdMessage,
+    RemoteIdParams, RemoteIdPhy, RemoteIdSystem, RemoteIdTransport, UaStatus, UaType, UasIdType,
+    WIDE_RATE_HZ, WIFI_CHANNEL_WIDTH_HZ,
 };
 pub use rtty::{RTTY_BAUDS, RTTY_SHIFTS_HZ, RttyParams, RttyStopBits, RttyText};
 pub use same::{

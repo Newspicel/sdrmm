@@ -40,13 +40,18 @@ Decodes **LoRaWAN**, **Meshtastic**, and **MeshCore** (locks up to BW/3 off cent
 
 ## Drone Remote ID
 
-ASTM F3411, EN 4709-002, French beacons, and DJI DroneID (needs a 2.4 GHz radio such as HackRF, SDRplay, or Pluto). Templates: **Drone Remote ID** and **Drone Remote ID · Wi-Fi**.
+ASTM F3411, EN 4709-002, French beacons, and DJI DroneID (needs a 2.4 GHz radio such as HackRF, SDRplay, or Pluto). Templates: **Drone Remote ID**, **Drone Remote ID · Wi-Fi**, and **Drone Remote ID · DJI OcuSync**.
 
 | Link | Frequency | Rate |
 |---|---|---|
 | Bluetooth | 2402, 2426, or 2480 MHz | 4 MS/s |
 | BT band | 2.4 GHz (~8 of 37 long-range channels) | 20 MS/s |
 | Wi-Fi (802.11b/g) | Channel centre (e.g. ch 6 = 2437 MHz, or 2412/2462/5745) | 20 MS/s |
+| OcuSync | 2399.5, 2414.5, 2429.5, 2444.5, 2459.5, 5756.5, 5776.5, 5796.5, or 5816.5 MHz | 15.36 MS/s |
+
+- **OcuSync:** DJI DroneID, one burst every 0.64 s, hopping between the frequencies.
+- **In the clear** (Mini 2, Mavic Air 2, Air 2S): serial, model, position, pilot, home, and flight purpose.
+- **Encrypted** (O4): session, frequency, and level. **Keys** opens the rest: a session key (32 hex digits) or an SM2 private key (64). No public DJI key exists.
 
 ## BLE advertisements
 

@@ -90,6 +90,8 @@ a SigMF pair; `cargo xtask replay` runs a channel over it.
 | `remote_id_wifi_dsss_beacon_20m` | 20 M | Wi-Fi channel 1 | 1 Mbit/s beacon `Xiaomi 13`, FCS ok |
 | `remote_id_wifi_cck_20m` | 20 M | Wi-Fi channel 1 | 220-byte CCK 11 Mbit/s data frame, FCS ok |
 | `remote_id_wifi_ofdm_beacon_20m` | 20 M | Wi-Fi channel 1 | 6 Mbit/s beacon `MipsTucker`, FCS ok |
+| `remote_id_ocusync_mavic_air_2_15m36` | 15.36 M | `remote_id` / OcuSync @ 0 Hz | Mavic Air 2 `1WNBH3900201N1`, flight purpose and flight record |
+| `remote_id_ocusync_mini_2_15m36` | 15.36 M | `remote_id` / OcuSync @ 0 Hz | Mini 2 `SysSecWasHere`, pilot position, no fix |
 | `mdc1200_unit1777_offair_48k` | 48 k | `mdc1200` @ 0 Hz | end-of-transmission PTT ID, unit `1777`, op `01`, arg `00` |
 | `fleetsync1_fleet107_offair_48k` | 48 k | `fleetsync` @ 0 Hz | FleetSync I ANI from fleet 107, unit 1772, at key-up and key-down |
 | `fleetsync2_fleet107_offair_48k` | 48 k | `fleetsync` @ 0 Hz | the same ANI pair in FleetSync II |
@@ -417,7 +419,7 @@ sdr-flex repository (CC0), so the encoder is independent of ours.
 
 ### Remote ID PHYs: `remote_id_*`
 
-No public IQ recording holds a real Remote ID transmission, so these check the Bluetooth and Wi-Fi
+No public IQ recording holds a real Bluetooth or Wi-Fi Remote ID transmission, so these check the Bluetooth and Wi-Fi
 receivers on real air and the message parser runs on real frames from packet captures. Three come
 from the RFUAV dataset (Apache-2.0, huggingface.co/datasets/alley66/RFUAV), a USRP X310 at
 100 MS/s beside a DJI Mini 4 Pro. `remote_id_wifi_ofdm_beacon_20m` comes from IQEngine
@@ -425,6 +427,9 @@ from the RFUAV dataset (Apache-2.0, huggingface.co/datasets/alley66/RFUAV), a US
 about 6% of the time it spans: beacon timestamps advance 1.02 s where the samples advance 62 ms,
 so long frames break at the gaps. The excerpt is one beacon inside an unbroken stretch.
 `remote_id::tests::air` reads them directly.
+
+`remote_id_ocusync_*` are DroneID bursts from RUB-SysSec/DroneSecurity (AGPL-3.0,
+github.com/RUB-SysSec/DroneSecurity), recorded at 50 MS/s. `remote_id::ocusync::tests` reads them.
 
 ### ISM sensors: `ism/`
 

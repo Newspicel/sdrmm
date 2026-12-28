@@ -15629,7 +15629,7 @@
     {
       "type_id": "remote_id",
       "name": "Drone Remote ID",
-      "summary": "Drone ID and position over Bluetooth and Wi-Fi",
+      "summary": "Drone ID and position over Bluetooth, Wi-Fi and OcuSync",
       "family": "aviation",
       "verification": "reference_fixture",
       "bandwidth_hz": 2000000.0,
@@ -15687,9 +15687,47 @@
                 "value": "wifi",
                 "label": "Wi-Fi",
                 "title": "One 20 MHz Wi-Fi channel"
+              },
+              {
+                "value": "ocu_sync",
+                "label": "OcuSync",
+                "title": "DJI DroneID on one OcuSync frequency"
               }
             ]
           }
+        },
+        {
+          "key": "keys",
+          "label": "Keys",
+          "title": "Keys for encrypted DroneID: 32 hex digits for a session, 64 for an SM2 private key",
+          "control": {
+            "type": "list",
+            "item": [
+              {
+                "key": "key",
+                "label": "Key",
+                "control": {
+                  "type": "text",
+                  "placeholder": "Session or SM2 key hex",
+                  "optional": false,
+                  "secret": true,
+                  "max_len": 100
+                }
+              }
+            ],
+            "empty": "none"
+          },
+          "when": [
+            {
+              "key": "link",
+              "any_of": [
+                "ocu_sync"
+              ]
+            }
+          ],
+          "quiet": [
+            []
+          ]
         }
       ],
       "click": "discriminator",

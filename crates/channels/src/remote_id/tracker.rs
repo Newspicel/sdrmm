@@ -90,6 +90,7 @@ impl Tracker {
             ssid: heard.ssid,
             level_dbfs: heard.level_dbfs,
             messages,
+            dji: None,
         })
     }
 
@@ -112,6 +113,7 @@ impl Tracker {
             ssid: heard.ssid,
             level_dbfs: heard.level_dbfs,
             messages,
+            dji: None,
         }
     }
 

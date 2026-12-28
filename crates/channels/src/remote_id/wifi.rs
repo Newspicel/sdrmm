@@ -69,14 +69,15 @@ pub(crate) fn frame(mpdu: &Mpdu<'_>, tracker: &mut Tracker) -> Option<RemoteIdFr
             if let Some(drone_id) =
                 element(elements, |id, data| id == VENDOR && dji::is_drone_id(data))
             {
-                let Some(messages) = dji::messages(drone_id) else {
+                let Some(report) = dji::report(drone_id) else {
                     tracker.refuse();
                     return None;
                 };
-                return Some(tracker.direct(
-                    heard(RemoteIdTransport::WifiBeaconDji, None, ssid, &[]),
-                    messages,
-                ));
+                let heard = heard(RemoteIdTransport::WifiBeaconDji, None, ssid, &[]);
+                return Some(RemoteIdFrame {
+                    dji: Some(report.details),
+                    ..tracker.direct(heard, report.messages)
+                });
             }
             let french = element(elements, |id, data| {
                 id == VENDOR && data.starts_with(&french::OUI) && data.get(3) == Some(&french::TYPE)

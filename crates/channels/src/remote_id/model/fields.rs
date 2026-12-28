@@ -15,8 +15,14 @@ use sdrmm_wire::present::text_of;
 
 impl RemoteIdFrame {
     pub(super) fn fields(&self) -> Vec<Field> {
+        let dji = self.dji.as_ref();
         let mut shown = fields(&[
             ("uas_id", "UAS ID", text(self.uas_id.as_deref())),
+            (
+                "model",
+                "Model",
+                text(dji.and_then(|dji| dji.model.as_deref())),
+            ),
             (
                 "type",
                 "Type",
@@ -32,9 +38,25 @@ impl RemoteIdFrame {
             ("operator", "Operator", text(self.operator_id())),
             ("description", "Description", text(self.self_id())),
             ("auth_pages", "Auth pages", count(self.auth_pages())),
+            (
+                "home",
+                "Home",
+                dji.and_then(|dji| position(dji.home_lat, dji.home_lon)),
+            ),
             ("link", "Link", text_of(self.transport.label())),
+            (
+                "encryption",
+                "Encryption",
+                dji.and_then(|dji| dji.seal)
+                    .and_then(|seal| text_of(seal.label())),
+            ),
+            (
+                "frequency",
+                "Frequency",
+                number(dji.and_then(|dji| dji.frequency_hz), Unit::Hz, 0),
+            ),
             ("phy", "PHY", text_of(self.phy.label())),
-            ("address", "Address", text(Some(&self.address))),
+            ("address", "Address", text(filled(&self.address))),
             ("channel", "Channel", count(self.channel)),
             ("ssid", "SSID", text(self.ssid.as_deref())),
             ("counter", "Counter", count(self.counter)),
@@ -264,6 +286,7 @@ mod tests {
             ssid: None,
             level_dbfs: -50.0,
             messages,
+            dji: None,
         }
     }
 

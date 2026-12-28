@@ -2,6 +2,7 @@ use sdrmm_wire::{Capability, EventContract, Hue, KindSpec, KindView, Symbol};
 use serde::{Deserialize, Serialize};
 
 use sdrmm_modem::ble::{BAND_RATE_HZ, CHANNEL_SPACING_HZ, RATE_HZ};
+use sdrmm_modem::ocusync;
 use sdrmm_wire::EventKind;
 
 use sdrmm_wire::labelled;
@@ -16,6 +17,7 @@ labelled! {
         Bluetooth => "Bluetooth": "One Bluetooth channel at 4 MS/s",
         BluetoothBand => "BT band": "Every Bluetooth channel in a 20 MS/s window, for long range",
         Wifi => "Wi-Fi": "One 20 MHz Wi-Fi channel",
+        OcuSync => "OcuSync": "DJI DroneID on one OcuSync frequency",
     }
 }
 
@@ -25,6 +27,9 @@ pub const WIDE_RATE_HZ: f64 = BAND_RATE_HZ;
 
 pub const WIFI_CHANNEL_WIDTH_HZ: f64 = 20_000_000.0;
 
+/// The burst and room for a transmitter off its frequency.
+const OCUSYNC_WIDTH_HZ: f64 = 9_400_000.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteIdLink {
@@ -32,6 +37,7 @@ pub enum RemoteIdLink {
     Bluetooth,
     BluetoothBand,
     Wifi,
+    OcuSync,
 }
 
 impl RemoteIdLink {
@@ -40,6 +46,7 @@ impl RemoteIdLink {
         match self {
             Self::Bluetooth => RATE_HZ,
             Self::BluetoothBand | Self::Wifi => WIDE_RATE_HZ,
+            Self::OcuSync => ocusync::RATE_HZ,
         }
     }
 
@@ -49,14 +56,30 @@ impl RemoteIdLink {
             Self::Bluetooth => CHANNEL_SPACING_HZ,
             Self::BluetoothBand => WIDE_RATE_HZ - CHANNEL_SPACING_HZ,
             Self::Wifi => WIFI_CHANNEL_WIDTH_HZ,
+            Self::OcuSync => OCUSYNC_WIDTH_HZ,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A key for encrypted `DroneID` in hex: a 16-byte session key or a 32-byte SM2 private key.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroneIdKey {
+    #[serde(default)]
+    pub key: String,
+}
+
+impl std::fmt::Debug for DroneIdKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DroneIdKey")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteIdParams {
     #[serde(default)]
     pub link: RemoteIdLink,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<DroneIdKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +91,7 @@ pub enum RemoteIdTransport {
     WifiBeaconFrench,
     WifiBeaconDji,
     WifiNan,
+    OcuSync,
 }
 
 impl RemoteIdTransport {
@@ -80,6 +104,7 @@ impl RemoteIdTransport {
             Self::WifiBeaconFrench => "Wi-Fi FR",
             Self::WifiBeaconDji => "DJI",
             Self::WifiNan => "Wi-Fi NAN",
+            Self::OcuSync => "OcuSync",
         }
     }
 }
@@ -271,6 +296,52 @@ pub enum RemoteIdMessage {
     },
 }
 
+/// Whether a held key opened an encrypted packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DroneIdSeal {
+    Locked,
+    Opened,
+}
+
+impl DroneIdSeal {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Locked => "encrypted",
+            Self::Opened => "decrypted",
+        }
+    }
+}
+
+/// What only DJI's own broadcast says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DjiDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_lon: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<DroneIdSeal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_hz: Option<f64>,
+}
+
+impl DjiDetails {
+    /// Fills what this packet left out from an `older` one.
+    fn completed(self, older: Self) -> Self {
+        Self {
+            model: self.model.or(older.model),
+            home_lat: self.home_lat.or(older.home_lat),
+            home_lon: self.home_lon.or(older.home_lon),
+            seal: self.seal,
+            frequency_hz: self.frequency_hz,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteIdFrame {
     pub transport: RemoteIdTransport,
@@ -286,6 +357,8 @@ pub struct RemoteIdFrame {
     pub ssid: Option<String>,
     pub level_dbfs: f32,
     pub messages: Vec<RemoteIdMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dji: Option<DjiDetails>,
 }
 
 impl RemoteIdFrame {
@@ -317,6 +390,10 @@ impl RemoteIdFrame {
     #[must_use]
     pub fn summary(&self) -> String {
         let mut parts = vec![self.station(), self.transport.label().to_owned()];
+        if let Some(dji) = &self.dji {
+            parts.extend(dji.model.clone());
+            parts.extend(dji.seal.map(|seal| seal.label().to_owned()));
+        }
         if let Some((lat, lon)) = self.position() {
             parts.push(format!("{lat:.5}, {lon:.5}"));
         }
@@ -366,6 +443,10 @@ impl EventPayload for RemoteIdFrame {
             uas_id: newer.uas_id.clone().or_else(|| self.uas_id.take()),
             ssid: newer.ssid.clone().or_else(|| self.ssid.take()),
             messages,
+            dji: match (newer.dji.clone(), self.dji.take()) {
+                (Some(newer), Some(older)) => Some(newer.completed(older)),
+                (newer, older) => newer.or(older),
+            },
             ..newer.clone()
         };
     }
@@ -388,12 +469,14 @@ pub(crate) fn remote_id_kind() -> KindSpec {
         .sighting()
         .view(KindView::table(&[
             "uas_id",
+            "model",
             "type",
             "height",
             "speed",
             "pilot_distance",
             "operator",
             "link",
+            "encryption",
             "level",
         ]))
         .build()
@@ -498,6 +581,7 @@ mod model_tests {
                     text: "Survey".to_owned(),
                 },
             ],
+            dji: None,
         };
         let json = serde_json::to_value(&frame).unwrap();
         assert_eq!(json["messages"][0]["type"], "location");
@@ -523,6 +607,7 @@ mod model_tests {
             ssid: Some("RID-1".to_owned()),
             level_dbfs: -60.0,
             messages: vec![],
+            dji: None,
         };
         assert_eq!(frame.station(), "60:60:1F:00:00:01");
         assert_eq!(frame.position(), None);
@@ -562,7 +647,14 @@ mod model_tests {
                 operator_id: "FIN87astrdge12k8".to_owned(),
             },
         ];
-        let frame = drone(messages, Some("1581F5FJD239C00DW22E"));
+        let frame = RemoteIdFrame {
+            dji: Some(DjiDetails {
+                model: Some("Mini 2".to_owned()),
+                seal: Some(DroneIdSeal::Opened),
+                ..DjiDetails::default()
+            }),
+            ..drone(messages, Some("1581F5FJD239C00DW22E"))
+        };
         sdrmm_decoder_test_support::assert_views_hold(
             &remote_id_kind(),
             &[sdrmm_wire::DecoderEvent::of(&frame)],

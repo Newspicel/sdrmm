@@ -394,7 +394,7 @@
     {
       "type_id": "remote_id",
       "name": "Drone Remote ID",
-      "summary": "Drone ID and position over Bluetooth and Wi-Fi",
+      "summary": "Drone ID and position over Bluetooth, Wi-Fi and OcuSync",
       "family": "aviation",
       "verification": "reference_fixture",
       "input_rate_hz": 4000000.0,

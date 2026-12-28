@@ -1,0 +1,22 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.6",
+    "core:sample_rate": 15360000.0,
+    "core:recorder": "SDR--",
+    "core:description": "DJI Mavic Air 2 DroneID off air: a flight purpose and a flight record"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:frequency": 2429500000.0
+    }
+  ],
+  "annotations": [
+    {
+      "core:comment": "RUB-SysSec/DroneSecurity samples/mavic_air_2, AGPL-3.0; source SHA-256 623fa40f190d3fd859ec2fd62b379ad9a01a0485db3179ae29ac2e3c7a070450; 50000000 Hz shifted +2.0 MHz, resampled, samples 28000..51000; the source names no centre frequency, 2429.5 MHz stands in",
+      "core:sample_count": 23000,
+      "core:sample_start": 0
+    }
+  ]
+}

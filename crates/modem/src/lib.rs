@@ -18,6 +18,7 @@ pub mod mimo;
 pub mod morse;
 pub mod mpegts;
 pub mod multicarrier;
+pub mod ocusync;
 pub mod ofdm;
 pub mod orthogonal;
 pub mod packet;

@@ -24,6 +24,12 @@ pub fn crc16_ccitt(data: &[u8]) -> u16 {
     crc_reflected(CCITT_POLY_REFLECTED, 0, data) as u16
 }
 
+/// A least significant bit first CRC-16 with no final inversion; `poly` is reflected.
+#[must_use]
+pub fn crc16_reflected(poly: u16, init: u16, data: &[u8]) -> u16 {
+    crc_reflected(poly.into(), init.into(), data) as u16
+}
+
 #[must_use]
 pub fn crc16_msb_bits(poly: u16, init: u16, bits: &[bool]) -> u16 {
     crc_msb_bits(poly.into(), 16, init.into(), bits.iter().copied()) as u16

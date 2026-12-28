@@ -1,5 +1,5 @@
 //! Ciphers, hashes and text key formats the decoders share: AES (CTR, CBC, CMAC), DES, RC4,
-//! IDEA, OFB, SHA-256 and HMAC, Ed25519, hex and base64. Pure Rust, no I/O.
+//! IDEA, OFB, SHA-256 and HMAC, SM2, SM3, Ed25519, hex and base64. Pure Rust, no I/O.
 
 mod aes;
 mod des;
@@ -8,6 +8,8 @@ mod idea;
 pub mod message_indicator;
 mod ofb;
 mod rc4;
+mod sm2;
+mod sm3;
 pub mod text;
 
 #[cfg(test)]
@@ -21,6 +23,8 @@ pub use ed25519::{keypair as ed25519_keypair, sign as ed25519_sign, verify as ed
 pub use idea::{IDEA_BLOCK_BYTES, IDEA_KEY_BYTES, idea_encrypt_le};
 pub use ofb::ofb;
 pub use rc4::Rc4;
+pub use sm2::{Sm2PrivateKey, Sm2Wrapped, sm2_wrap};
+pub use sm3::sm3;
 pub use text::{base64, hex, hex_bits, hex_string};
 
 const AES_BLOCK: usize = 16;

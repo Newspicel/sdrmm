@@ -1,0 +1,22 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.6",
+    "core:sample_rate": 15360000.0,
+    "core:recorder": "SDR--",
+    "core:description": "DJI Mini 2 DroneID off air, no GNSS fix, serial replaced by its recorders"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:frequency": 2429500000.0
+    }
+  ],
+  "annotations": [
+    {
+      "core:comment": "RUB-SysSec/DroneSecurity samples/mini2_sm, AGPL-3.0; source SHA-256 5a17913cb11cde2919347054700345c9e5595eaff7818980d332b8ac8910bc55; 50000000 Hz shifted +9.5 MHz, resampled, samples 2000..14000; the source names no centre frequency, 2429.5 MHz stands in",
+      "core:sample_count": 12000,
+      "core:sample_start": 0
+    }
+  ]
+}

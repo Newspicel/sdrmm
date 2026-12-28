@@ -1,5 +1,6 @@
 use crate::remote_id::RemoteIdMessage;
 use num_complex::Complex;
+use sdrmm_modem::ocusync::transmit::{Layout, burst};
 use sdrmm_modem::synth::{Need, Render, Rendered, Signal};
 use sdrmm_modem::{ble::transmit::rf_packet, spread::PnError};
 
@@ -13,7 +14,7 @@ pub use sdrmm_modem::{
 
 use crate::remote_id::odid::{self, APP_CODE, SERVICE_UUID};
 
-pub use crate::remote_id::{odid::encode, wifi::build};
+pub use crate::remote_id::{ocusync::build as droneid, odid::encode, wifi::build};
 
 const ADV_NONCONN_IND: u8 = 0x02;
 const ADV_EXT_IND: u8 = 0x07;
@@ -191,6 +192,35 @@ pub fn wifi_scene() -> Result<Vec<Complex<f32>>, PnError> {
     Ok(iq)
 }
 
+const DRONEID: droneid::Flight<'static> = droneid::Flight {
+    serial: "SDRMMDEMO00001",
+    drone: (52.516_3, 13.377_7),
+    pilot: (52.515_6, 13.376_1),
+    home: (52.515_7, 13.376_3),
+    altitude_m: 156,
+    height_dm: 840,
+    velocity_cms: [180, 620, 50],
+    yaw_cdeg: 7_400,
+    time_ms: 1_791_460_800_000,
+    product: 63,
+    identity: "",
+};
+const DEMO_SESSION_KEY: [u8; 16] = *b"SDRmm demo key 1";
+
+/// An older drone in the clear, then a newer one encrypted.
+#[must_use]
+pub fn ocusync_scene() -> Option<Vec<Complex<f32>>> {
+    let rate = crate::remote_id::RemoteIdLink::OcuSync.input_rate_hz();
+    let clear = droneid::flight(1, &DRONEID);
+    let sealed = droneid::sealed(&DEMO_SESSION_KEY, *b"nonce  1", &clear)?;
+    let mut iq = gap(rate);
+    for (content, layout) in [(clear, Layout::Nine), (sealed, Layout::Eight)] {
+        iq.extend(burst(&droneid::slot(&content), layout));
+        iq.extend(gap(rate));
+    }
+    Some(iq)
+}
+
 /// The signals a generator offers for this decoder.
 pub(crate) static SIGNALS: &[Signal] = &[
     Signal {
@@ -205,6 +235,12 @@ pub(crate) static SIGNALS: &[Signal] = &[
         rate_hz: 20_000_000.0,
         render: Render::Fallible(remote_id_wifi),
     },
+    Signal {
+        id: "remote_id_ocusync",
+        label: "Drone Remote ID · OcuSync",
+        rate_hz: sdrmm_modem::ocusync::RATE_HZ,
+        render: Render::Fallible(remote_id_ocusync),
+    },
 ];
 
 fn remote_id_bluetooth() -> Vec<Complex<f32>> {
@@ -213,4 +249,8 @@ fn remote_id_bluetooth() -> Vec<Complex<f32>> {
 
 fn remote_id_wifi() -> Rendered {
     wifi_scene().need("Wi-Fi beacons")
+}
+
+fn remote_id_ocusync() -> Rendered {
+    ocusync_scene().need("OcuSync bursts")
 }

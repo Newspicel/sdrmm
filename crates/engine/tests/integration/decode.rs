@@ -2620,6 +2620,7 @@ async fn a_remote_id_wifi_beacon_reaches_the_decoded_stream() {
                 "remote_id",
                 &RemoteIdParams {
                     link: RemoteIdLink::Wifi,
+                    ..RemoteIdParams::default()
                 },
             )
             .expect("remote_id settings"),
@@ -2636,6 +2637,58 @@ async fn a_remote_id_wifi_beacon_reaches_the_decoded_stream() {
     assert_eq!(frame.transport, RemoteIdTransport::WifiBeacon);
     assert_eq!(frame.channel, Some(6));
     assert_eq!(frame.uas_id.as_deref(), Some("1581F5FJD239C00DW22E"));
+}
+
+#[tokio::test]
+async fn an_ocusync_drone_id_survives_resampling_from_a_faster_radio() {
+    let dir = TempDir::new().unwrap();
+    let engine = engine_for(dir.path());
+    let channel_hz = 2_429_500_000.0;
+    let center_hz = channel_hz - 3_000_000.0;
+    let mut scene = synth::remote_id::ocusync_scene().unwrap();
+    sdrmm_modem::synth::scale(&mut scene, 0.3);
+    let mut iq = Vec::new();
+    sdrmm_dsp::Ddc::new(
+        RemoteIdLink::OcuSync.input_rate_hz(),
+        HACKRF_DEVICE_RATE,
+        0.0,
+    )
+    .unwrap()
+    .process(&scene, &mut iq);
+    sdrmm_modem::synth::shift(&mut iq, channel_hz - center_hz, HACKRF_DEVICE_RATE);
+    let device = plant_at(
+        dir.path(),
+        "remote_id_ocusync",
+        iq,
+        HACKRF_DEVICE_RATE,
+        center_hz,
+    );
+    let record = decode_first(
+        &engine,
+        &device,
+        ChannelSettings {
+            frequency_hz: channel_hz,
+            squelch: sdrmm_wire::Squelch::Off,
+            params: ChannelParams::new(
+                "remote_id",
+                &RemoteIdParams {
+                    link: RemoteIdLink::OcuSync,
+                    ..RemoteIdParams::default()
+                },
+            )
+            .expect("remote_id settings"),
+            blanker: Default::default(),
+            if_filter: Default::default(),
+        },
+        sdrmm_wire::DecoderEvent::is::<RemoteIdFrame>,
+    )
+    .await;
+    let frame = record
+        .event
+        .read::<RemoteIdFrame>()
+        .expect("filtered above");
+    assert_eq!(frame.transport, RemoteIdTransport::OcuSync);
+    assert_eq!(frame.uas_id.as_deref(), Some("SDRMMDEMO00001"));
 }
 
 #[tokio::test]

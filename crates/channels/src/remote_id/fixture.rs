@@ -18,6 +18,7 @@ fn signal() -> Fixture {
         "remote_id",
         &RemoteIdParams {
             link: RemoteIdLink::Bluetooth,
+            ..RemoteIdParams::default()
         },
     )
     .expect("remote_id settings");
