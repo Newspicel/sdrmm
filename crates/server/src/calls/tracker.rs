@@ -7,8 +7,8 @@ use std::{
 use sdrmm_dsp::{audio::voice_time, filter::decim::RealDecimator, filter::fir::design_lowpass};
 use sdrmm_engine::{Engine, PcmBlock, PcmPayload};
 use sdrmm_wire::{
-    DecodedRecord, DecoderEvent, DvFrame, DvFrameKind, EventOrigin, StateSnapshot,
-    TrunkSystemStatus,
+    AudioFrom, AudioRoute, DecodedRecord, DecoderEvent, DvFrame, DvFrameKind, EventOrigin,
+    StateSnapshot, TrunkSystemStatus,
 };
 
 use super::{CallBinding, bindings::TalkgroupNames};
@@ -262,11 +262,26 @@ impl Tracker {
         }
     }
 
-    pub(super) fn sources(&self) -> HashSet<(u32, u32)> {
+    /// Where the audio of every bound channel is taken from: through the Audio FX chain of the
+    /// node that keeps the clip, while that chain is on, so a kept clip carries what the
+    /// operator hears.
+    pub(super) fn sources(&self) -> HashSet<AudioRoute> {
         self.bindings
-            .iter()
-            .filter(|(_, bound)| bound.iter().any(hears_audio))
-            .map(|(source, _)| *source)
+            .values()
+            .flatten()
+            .filter(|binding| hears_audio(binding))
+            .map(route_of)
+            .collect()
+    }
+
+    /// The nodes a route's audio reaches: those on its channel whose clips pass the same chain.
+    fn served(&self, source: (u32, u32), fx: Option<&str>) -> HashSet<String> {
+        self.bindings
+            .get(&source)
+            .into_iter()
+            .flatten()
+            .filter(|binding| binding.fx.as_deref() == fx)
+            .map(|binding| binding.node.clone())
             .collect()
     }
 
@@ -431,28 +446,36 @@ impl Tracker {
         })
     }
 
-    pub(super) fn pcm(&mut self, device_set: u32, channel: u32, block: &PcmBlock) {
-        let Some(bound) = self.bindings.get(&(device_set, channel)) else {
+    pub(super) fn pcm(&mut self, route: &AudioRoute, block: &PcmBlock) {
+        let Some(source) = channel_of(route) else {
+            return;
+        };
+        let Some(bound) = self.bindings.get(&source) else {
             return;
         };
         let squelched: Vec<CallKey> = bound
             .iter()
-            .filter(|binding| binding.gate == CallGate::Squelch)
+            .filter(|binding| binding.fx == route.fx && binding.gate == CallGate::Squelch)
             .map(|binding| CallKey::of(binding, None))
             .collect();
-        let framed = bound.iter().any(|binding| binding.gate == CallGate::Frames);
+        let framed: HashSet<String> = bound
+            .iter()
+            .filter(|binding| binding.fx == route.fx && binding.gate == CallGate::Frames)
+            .map(|binding| binding.node.clone())
+            .collect();
         for key in &squelched {
             self.squelched_pcm(key, block);
         }
-        if framed {
-            self.framed_pcm(device_set, channel, block);
+        if !framed.is_empty() {
+            self.framed_pcm(source, &framed, block);
         }
     }
 
-    fn framed_pcm(&mut self, device_set: u32, channel: u32, block: &PcmBlock) {
+    fn framed_pcm(&mut self, source: (u32, u32), nodes: &HashSet<String>, block: &PcmBlock) {
+        let (device_set, channel) = source;
         let mut full = Vec::new();
         for (key, call) in &mut self.active {
-            if !key.on(device_set, channel) || call.frame.is_none() {
+            if !key.on(device_set, channel) || !nodes.contains(&key.node) || call.frame.is_none() {
                 continue;
             }
             let hears = key.hears(block.slot);
@@ -527,9 +550,13 @@ impl Tracker {
         ))
     }
 
-    pub(super) fn audio_error(&mut self, device_set: u32, channel: u32, error: &str) {
+    pub(super) fn audio_error(&mut self, route: &AudioRoute, error: &str) {
+        let Some(source) = channel_of(route) else {
+            return;
+        };
+        let served = self.served(source, route.fx.as_deref());
         for (key, call) in &mut self.active {
-            if key.on(device_set, channel) {
+            if key.on(source.0, source.1) && served.contains(&key.node) {
                 call.audio_error.get_or_insert_with(|| error.to_owned());
             }
         }
@@ -612,6 +639,27 @@ fn zeroless(frame: &DvFrame) -> Option<DvFrame> {
         destination: frame.destination.filter(|&id| id != 0),
         ..frame.clone()
     })
+}
+
+/// The channel a route takes its audio from, where it takes it from one.
+fn channel_of(route: &AudioRoute) -> Option<(u32, u32)> {
+    match route.from {
+        AudioFrom::Channel {
+            device_set,
+            channel,
+        } => Some((device_set, channel)),
+        AudioFrom::Voice { .. } => None,
+    }
+}
+
+fn route_of(binding: &CallBinding) -> AudioRoute {
+    AudioRoute {
+        from: AudioFrom::Channel {
+            device_set: binding.device_set,
+            channel: binding.channel,
+        },
+        fx: binding.fx.clone(),
+    }
 }
 
 fn hears_audio(binding: &CallBinding) -> bool {

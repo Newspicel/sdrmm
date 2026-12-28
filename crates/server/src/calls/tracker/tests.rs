@@ -18,8 +18,41 @@ fn framed_keeping(node: &str, keep_audio: bool) -> Bindings {
             channel: 2,
             gate: CallGate::Frames,
             keep_audio,
+            fx: None,
         }],
     )])
+}
+
+/// A node that keeps its clips, with its Audio FX chain on.
+fn shaping(node: &str) -> Bindings {
+    HashMap::from([(
+        (1, 2),
+        vec![CallBinding {
+            node: node.to_owned(),
+            device_set: 1,
+            channel: 2,
+            gate: CallGate::Frames,
+            keep_audio: true,
+            fx: Some(node.to_owned()),
+        }],
+    )])
+}
+
+fn raw(device_set: u32, channel: u32) -> AudioRoute {
+    AudioRoute {
+        from: AudioFrom::Channel {
+            device_set,
+            channel,
+        },
+        fx: None,
+    }
+}
+
+fn through(device_set: u32, channel: u32, node: &str) -> AudioRoute {
+    AudioRoute {
+        fx: Some(node.to_owned()),
+        ..raw(device_set, channel)
+    }
 }
 
 fn record(kind: DvFrameKind, slot: u8) -> DecodedRecord {
@@ -110,6 +143,7 @@ fn analog() -> Analog {
             channel,
             gate: CallGate::Squelch,
             keep_audio: true,
+            fx: None,
         }],
     )]));
     Analog {
@@ -123,7 +157,7 @@ fn analog() -> Analog {
 
 impl Analog {
     fn feed(&mut self, block: &PcmBlock) {
-        self.tracker.pcm(self.device_set, self.channel, block);
+        self.tracker.pcm(&raw(self.device_set, self.channel), block);
     }
 }
 
@@ -204,8 +238,8 @@ fn each_slots_call_keeps_only_its_own_audio() {
     for slot in [1, 2] {
         tracker.record(&record(DvFrameKind::Header, slot));
     }
-    tracker.pcm(1, 2, &on_slot(1, samples(300 * MS)));
-    tracker.pcm(1, 2, &silence(100 * MS));
+    tracker.pcm(&raw(1, 2), &on_slot(1, samples(300 * MS)));
+    tracker.pcm(&raw(1, 2), &silence(100 * MS));
     for slot in [1, 2] {
         tracker.record(&record(DvFrameKind::Terminator, slot));
     }
@@ -235,7 +269,7 @@ fn only_its_own_slots_audio_keeps_a_call_from_ending() {
                 .checked_sub(IDLE_TIMEOUT)
                 .expect("up for a second");
         }
-        tracker.pcm(1, 2, &on_slot(heard, samples(20 * MS)));
+        tracker.pcm(&raw(1, 2), &on_slot(heard, samples(20 * MS)));
         tracker.expire_idle();
         assert_eq!(tracker.active(), kept, "slot {heard} heard");
     }
@@ -248,8 +282,8 @@ fn a_call_heard_after_the_other_slot_keeps_its_place_in_time() {
     let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
     tracker.rebind(framed("dmr"));
     tracker.record(&record(DvFrameKind::Header, 2));
-    tracker.pcm(1, 2, &on_slot(1, samples(300 * MS)));
-    tracker.pcm(1, 2, &on_slot(2, samples(300 * MS)));
+    tracker.pcm(&raw(1, 2), &on_slot(1, samples(300 * MS)));
+    tracker.pcm(&raw(1, 2), &on_slot(2, samples(300 * MS)));
     tracker.record(&record(DvFrameKind::Terminator, 2));
 
     let listed = calls.list();
@@ -267,8 +301,8 @@ fn the_tail_of_the_call_before_is_no_loss() {
     let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
     tracker.rebind(framed("dmr"));
     tracker.record(&record(DvFrameKind::Header, 2));
-    tracker.pcm(1, 2, &on_slot(1, samples(20 * MS)));
-    tracker.pcm(1, 2, &on_slot(2, samples(300 * MS)));
+    tracker.pcm(&raw(1, 2), &on_slot(1, samples(20 * MS)));
+    tracker.pcm(&raw(1, 2), &on_slot(2, samples(300 * MS)));
     tracker.record(&record(DvFrameKind::Terminator, 2));
 
     assert_eq!(calls.list()[0].audio_error, None);
@@ -281,7 +315,7 @@ fn a_framed_call_keeps_its_audio() {
     let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
     tracker.rebind(framed("dmr"));
     tracker.record(&record(DvFrameKind::Header, 1));
-    tracker.pcm(1, 2, &samples(100 * MS));
+    tracker.pcm(&raw(1, 2), &samples(100 * MS));
     tracker.record(&record(DvFrameKind::Terminator, 1));
 
     let listed = calls.list();
@@ -298,7 +332,7 @@ fn a_kept_clip_says_how_much_of_it_is_voice() {
     let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
     tracker.rebind(framed("dmr"));
     tracker.record(&record(DvFrameKind::Header, 1));
-    tracker.pcm(1, 2, &samples(2_000 * MS));
+    tracker.pcm(&raw(1, 2), &samples(2_000 * MS));
     tracker.record(&record(DvFrameKind::Terminator, 1));
 
     let listed = calls.list();
@@ -317,13 +351,36 @@ fn a_call_without_its_audio_wire_keeps_no_clip_and_hears_no_audio() {
     tracker.rebind(framed_keeping("dmr", false));
     assert!(tracker.sources().is_empty(), "no audio wire, no PCM tap");
     tracker.record(&record(DvFrameKind::Header, 1));
-    tracker.pcm(1, 2, &samples(100 * MS));
+    tracker.pcm(&raw(1, 2), &samples(100 * MS));
     tracker.record(&record(DvFrameKind::Terminator, 1));
 
     let listed = calls.list();
     assert_eq!(listed.len(), 1);
     assert!(listed[0].audio.is_none());
     assert!(calls.audio(listed[0].id).is_none());
+}
+
+#[test]
+fn the_clip_of_a_node_with_its_chain_on_is_the_audio_that_passed_it() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(shaping("dmr"));
+    assert_eq!(tracker.sources(), HashSet::from([through(1, 2, "dmr")]));
+
+    tracker.record(&record(DvFrameKind::Header, 1));
+    tracker.pcm(&raw(1, 2), &samples(100 * MS));
+    tracker.pcm(&through(1, 2, "dmr"), &samples(100 * MS));
+    tracker.record(&record(DvFrameKind::Terminator, 1));
+
+    let listed = calls.list();
+    assert_eq!(listed.len(), 1);
+    let clip = calls.audio(listed[0].id).expect("the shaped audio is kept");
+    assert_eq!(
+        clip.len(),
+        44 + 100 * MS / DECIMATION * 2,
+        "one block, once"
+    );
 }
 
 #[test]
@@ -551,6 +608,7 @@ fn framed_on(node: &str, channels: [u32; 2]) -> Bindings {
                     channel,
                     gate: CallGate::Frames,
                     keep_audio: true,
+                    fx: None,
                 }],
             )
         })
@@ -585,6 +643,7 @@ fn another_node_hearing_the_same_call_keeps_a_call_of_its_own() {
             channel: 3,
             gate: CallGate::Frames,
             keep_audio: true,
+            fx: None,
         }],
     );
     tracker.rebind(bound);

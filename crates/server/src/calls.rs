@@ -7,7 +7,9 @@ use std::{
 
 use axum::body::Bytes;
 use sdrmm_engine::{Engine, PcmBlock};
-use sdrmm_wire::{DvFrame, EventAudio, ProblemSource, ServerEvent, StateScope, VoiceCall};
+use sdrmm_wire::{
+    AudioRoute, DvFrame, EventAudio, ProblemSource, ServerEvent, StateScope, VoiceCall,
+};
 use tokio::{
     sync::{broadcast::error::RecvError, mpsc, watch},
     time::{MissedTickBehavior, interval},
@@ -377,8 +379,8 @@ fn evict_audio(inner: &mut StoredCalls) -> bool {
 }
 
 enum Input {
-    Pcm(u32, u32, Box<PcmBlock>),
-    AudioError(u32, u32, String),
+    Pcm(AudioRoute, Box<PcmBlock>),
+    AudioError(AudioRoute, String),
 }
 
 pub(crate) struct CallWatch {
@@ -402,7 +404,7 @@ pub(crate) async fn run(watch: CallWatch) {
     let mut events = strong.subscribe_events();
     drop(strong);
     let (input_tx, mut input_rx) = mpsc::channel(1024);
-    let mut audio_tasks: HashMap<(u32, u32), Owned<()>> = HashMap::new();
+    let mut audio_tasks: HashMap<AudioRoute, Owned<()>> = HashMap::new();
     let mut tracker = Tracker::new(calls.clone(), engine.clone());
     let mut reconcile_tick = ticker(RECONCILE_INTERVAL);
     let mut idle_tick = ticker(Duration::from_millis(200));
@@ -415,7 +417,7 @@ pub(crate) async fn run(watch: CallWatch) {
             };
             let current = resolved.borrow().clone();
             let live = strong.snapshot();
-            let (bound, missing) = bindings::bindings(&current.patch, &live);
+            let (bound, missing) = bindings::bindings(&current.patch, &current.graph, &live);
             problems.settle(
                 &strong,
                 ProblemSource::Calls,
@@ -447,9 +449,9 @@ pub(crate) async fn run(watch: CallWatch) {
                 Err(_) => break,
             },
             input = input_rx.recv() => match input {
-                Some(Input::Pcm(ds, channel, block)) => tracker.pcm(ds, channel, &block),
-                Some(Input::AudioError(ds, channel, error)) => {
-                    tracker.audio_error(ds, channel, &error);
+                Some(Input::Pcm(route, block)) => tracker.pcm(&route, &block),
+                Some(Input::AudioError(route, error)) => {
+                    tracker.audio_error(&route, &error);
                 }
                 None => break,
             },
@@ -473,35 +475,40 @@ fn ticker(period: Duration) -> tokio::time::Interval {
 fn reconcile_audio(
     engine: &Arc<Engine>,
     input_tx: &mpsc::Sender<Input>,
-    wanted: &HashSet<(u32, u32)>,
-    tasks: &mut HashMap<(u32, u32), Owned<()>>,
+    wanted: &HashSet<AudioRoute>,
+    tasks: &mut HashMap<AudioRoute, Owned<()>>,
 ) {
-    tasks.retain(|source, _| wanted.contains(source));
-    for &source in wanted {
-        if tasks.contains_key(&source) {
+    tasks.retain(|route, _| wanted.contains(route));
+    for route in wanted {
+        if tasks.contains_key(route) {
             continue;
         }
-        let Ok(receiver) = engine.subscribe_pcm(source.0, source.1) else {
-            continue;
-        };
-        tasks.insert(source, spawn_audio(source, receiver, input_tx.clone()));
+        match engine.subscribe_route_pcm(route) {
+            Ok(receiver) => {
+                tasks.insert(
+                    route.clone(),
+                    spawn_audio(route.clone(), receiver, input_tx.clone()),
+                );
+            }
+            Err(error) => {
+                let _ = input_tx.try_send(Input::AudioError(route.clone(), error.to_string()));
+            }
+        }
     }
 }
 
 fn spawn_audio(
-    source: (u32, u32),
+    route: AudioRoute,
     mut receiver: tokio::sync::broadcast::Receiver<PcmBlock>,
     input: mpsc::Sender<Input>,
 ) -> Owned<()> {
     supervise::spawn("call audio", async move {
         loop {
             let message = match receiver.recv().await {
-                Ok(block) => Input::Pcm(source.0, source.1, Box::new(block)),
-                Err(RecvError::Lagged(count)) => Input::AudioError(
-                    source.0,
-                    source.1,
-                    format!("audio stream lost {count} block(s)"),
-                ),
+                Ok(block) => Input::Pcm(route.clone(), Box::new(block)),
+                Err(RecvError::Lagged(count)) => {
+                    Input::AudioError(route.clone(), format!("audio stream lost {count} block(s)"))
+                }
                 Err(RecvError::Closed) => return,
             };
             if input.send(message).await.is_err() {

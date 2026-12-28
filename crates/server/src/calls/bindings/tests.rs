@@ -16,7 +16,8 @@ struct Bound {
 fn resolved(store: &Store, engine: &Engine) -> Bound {
     let hub = ResolvedHub::default();
     hub.reload(store, engine, &ProblemBoard::default());
-    let (bound, problems) = bindings(&hub.current().patch, &engine.snapshot());
+    let current = hub.current();
+    let (bound, problems) = bindings(&current.patch, &current.graph, &engine.snapshot());
     Bound {
         bindings: bound.into_values().flatten().collect(),
         problems,
@@ -117,18 +118,25 @@ fn live_channel_workspace(
 }
 
 fn bound_for(channel_type: &str, squelch: sdrmm_wire::Squelch, wired: bool) -> Bound {
+    bound_node(channel_node("radio", channel_type), squelch, wired)
+}
+
+fn bound_node(node: PatchNode, squelch: sdrmm_wire::Squelch, wired: bool) -> Bound {
     let store = Store::open(None).expect("in-memory store");
     let mut registry = DeviceRegistry::new();
     registry.register(1, Box::new(sdrmm_device_virtual::VirtualDriver::new()));
     let engine = Engine::with_registry(registry, None);
-    live_channel_workspace(
-        &store,
-        &engine,
-        channel_node("radio", channel_type),
-        squelch,
-        wired,
-    );
+    live_channel_workspace(&store, &engine, node, squelch, wired);
     resolved(&store, &engine)
+}
+
+/// A channel node whose Audio FX chain does something.
+fn shaping_node(id: &str, channel_type: &str) -> PatchNode {
+    let mut node = channel_node(id, channel_type);
+    if let NodeBody::Channel(channel) = &mut node.body {
+        channel.audio.auto_notch = true;
+    }
+    node
 }
 
 #[test]
@@ -137,6 +145,18 @@ fn a_wired_voice_channel_keeps_calls_framed_by_its_protocol() {
     assert_eq!(bound.bindings.len(), 1);
     assert_eq!(bound.bindings[0].node, "radio");
     assert_eq!(bound.bindings[0].gate, CallGate::Frames);
+}
+
+#[test]
+fn a_clip_passes_the_audio_fx_chain_of_the_node_that_keeps_it() {
+    let bound = bound_node(shaping_node("radio", "dmr"), sdrmm_wire::Squelch::Off, true);
+    assert_eq!(bound.bindings[0].fx.as_deref(), Some("radio"));
+}
+
+#[test]
+fn a_node_whose_chain_is_off_keeps_the_audio_as_it_came() {
+    let bound = bound_for("dmr", sdrmm_wire::Squelch::Off, true);
+    assert_eq!(bound.bindings[0].fx, None);
 }
 
 #[test]
@@ -295,7 +315,7 @@ fn a_trunk_binds_each_follower_its_wire_asks_calls_of() {
         }
     }
 
-    let (bound, problems) = bindings(&patch, &live);
+    let (bound, problems) = bindings(&patch, &graph, &live);
 
     assert!(problems.is_empty());
     assert_eq!(
@@ -306,6 +326,7 @@ fn a_trunk_binds_each_follower_its_wire_asks_calls_of() {
             channel: follower.channel,
             gate: CallGate::Frames,
             keep_audio: true,
+            fx: None,
         }]),
         "the log keeps the clips its events bring"
     );

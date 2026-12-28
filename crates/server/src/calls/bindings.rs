@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sdrmm_wire::{
-    CallGate, ChannelAddr, EVENTS_PORT, EventKind, Keeps, NodeBody, NodeProblem, PatchGraph,
-    ProblemSource, ResolvedPatch, Runs, StateSnapshot, TrunkTalkgroups,
+    AudioProcessing, CallGate, ChannelAddr, EVENTS_PORT, EventKind, Keeps, NodeBody, NodeProblem,
+    PatchGraph, ProblemSource, ResolvedPatch, Runs, StateSnapshot, TrunkTalkgroups,
 };
 
 use super::tracker::Bindings;
@@ -19,6 +19,9 @@ pub(crate) struct CallBinding {
     pub channel: u32,
     pub gate: CallGate,
     pub keep_audio: bool,
+    /// The node whose Audio FX chain a clip of this call passes, while that chain is on, so what
+    /// is kept and transcribed is what the operator hears.
+    pub fx: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,8 +32,10 @@ enum GateMiss {
 
 pub(crate) fn bindings(
     patch: &ResolvedPatch,
+    graph: &PatchGraph,
     live: &StateSnapshot,
 ) -> (Bindings, Vec<NodeProblem>) {
+    let shaping = shaping(graph);
     let mut bound = Bindings::new();
     let mut problems = Vec::new();
     for node in &patch.nodes {
@@ -50,6 +55,7 @@ pub(crate) fn bindings(
                         channel: addr.channel,
                         gate,
                         keep_audio,
+                        fx: shaping.contains(&node.id).then(|| node.id.clone()),
                     }),
                 Err(GateMiss::SquelchOff) => silent = true,
                 Err(GateMiss::Unknown) => {}
@@ -64,6 +70,20 @@ pub(crate) fn bindings(
         }
     }
     (bound, problems)
+}
+
+/// The nodes whose Audio FX chain is on, and whose audio the engine therefore routes through it.
+fn shaping(graph: &PatchGraph) -> HashSet<String> {
+    graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.body
+                .audio_chain()
+                .is_some_and(AudioProcessing::is_active)
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 pub(crate) fn talkgroup_names(graph: &PatchGraph) -> TalkgroupNames {
