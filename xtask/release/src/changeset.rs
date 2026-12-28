@@ -487,13 +487,14 @@ fn parse_version(text: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+/// Features ride out in a patch release beside the fixes, so only a breaking change moves the
+/// version beyond its last part.
 fn next_version(previous: &str, bump: Bump) -> Result<String> {
     let [major, minor, patch] = parse_version(previous)
         .with_context(|| format!("`{previous}` is not a major.minor.patch version"))?;
     let [major, minor, patch] = match bump {
         Bump::Major => [major + 1, 0, 0],
-        Bump::Minor => [major, minor + 1, 0],
-        Bump::Patch => [major, minor, patch + 1],
+        Bump::Minor | Bump::Patch => [major, minor, patch + 1],
     };
     Ok(format!("{major}.{minor}.{patch}"))
 }
@@ -646,7 +647,11 @@ mod tests {
     #[test]
     fn bumps_from_the_previous_version() {
         assert_eq!(next_version("1.9.0", Bump::Patch).expect("bumps"), "1.9.1");
-        assert_eq!(next_version("1.9.3", Bump::Minor).expect("bumps"), "1.10.0");
+        assert_eq!(
+            next_version("1.9.3", Bump::Minor).expect("bumps"),
+            "1.9.4",
+            "a feature ships in a patch release"
+        );
         assert_eq!(next_version("1.9.3", Bump::Major).expect("bumps"), "2.0.0");
         assert!(next_version("1.9", Bump::Patch).is_err());
         assert!(parse_version("1.2.3.4").is_none());

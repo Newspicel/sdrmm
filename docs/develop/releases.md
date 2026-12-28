@@ -16,7 +16,7 @@ cargo xtask release
 git push origin v1.2.3
 ```
 
-`release` derives the bump from `.changeset/` and tags `HEAD` without committing; CI generates notes with `cargo xtask release-notes 1.2.3`. `cargo xtask set-version` enforces Windows MSI version limits (8-bit major/minor, 16-bit patch, no prerelease).
+`release` derives the bump from `.changeset/` and tags `HEAD` without committing. Features ride out in a patch release, so only a `major` changeset moves the version beyond its last part; CI generates notes with `cargo xtask release-notes 1.2.3`. `cargo xtask set-version` enforces Windows MSI version limits (8-bit major/minor, 16-bit patch, no prerelease).
 
 ## Desktop bundles and auto-updates
 
