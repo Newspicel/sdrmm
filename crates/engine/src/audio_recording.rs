@@ -473,7 +473,7 @@ mod tests {
         let path = dir.path().join("empty.wav");
         let writer = AudioWriter::create(&path, RATE, 1).expect("create");
         let (tap, blocks, shared) = create_tap(48_000.0, true);
-        let mut handle = spawn_writer(writer, blocks, shared.clone()).expect("spawn");
+        let mut handle = spawn_writer(parts(writer), blocks, shared.clone()).expect("spawn");
 
         assert!(tap.push(silence(0, 1, 4_800)));
         drop(tap);
