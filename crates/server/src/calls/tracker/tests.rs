@@ -519,3 +519,95 @@ fn a_key_and_alias_heard_mid_call_stay_with_the_call() {
     assert_eq!(current.key_id, Some(0x1A));
     assert_eq!(current.talker_alias.as_deref(), Some("Engine 7"));
 }
+
+fn framed_on(node: &str, channels: [u32; 2]) -> Bindings {
+    channels
+        .into_iter()
+        .map(|channel| {
+            (
+                (1, channel),
+                vec![CallBinding {
+                    node: node.to_owned(),
+                    device_set: 1,
+                    channel,
+                    gate: CallGate::Frames,
+                    keep_audio: true,
+                }],
+            )
+        })
+        .collect()
+}
+
+fn record_from(node: &str, channel: u32, kind: DvFrameKind, slot: u8) -> DecodedRecord {
+    DecodedRecord {
+        channel,
+        origin: Some(sdrmm_wire::EventOrigin {
+            node: node.to_owned(),
+            transmission: 0,
+        }),
+        ..record(kind, slot)
+    }
+}
+
+fn record_on(channel: u32, kind: DvFrameKind, slot: u8) -> DecodedRecord {
+    record_from("dmr", channel, kind, slot)
+}
+
+#[test]
+fn a_call_repeated_on_another_channel_of_one_node_is_one_call() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut decoded = engine.subscribe_decoded();
+    let calls = Arc::new(Calls::default());
+    let mut tracker = Tracker::new(calls.clone(), Arc::downgrade(&engine));
+    tracker.rebind(framed_on("dmr", [2, 3]));
+    for kind in [DvFrameKind::Header, DvFrameKind::Voice] {
+        tracker.record(&record_on(2, kind, 1));
+        tracker.record(&record_on(3, kind, 2));
+    }
+    assert_eq!(tracker.active(), 1, "the second channel repeats the call");
+    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
+    tracker.record(&record_on(3, DvFrameKind::Terminator, 2));
+
+    assert_eq!(tracker.active(), 0);
+    assert_eq!(completed(&mut decoded).len(), 1);
+    assert_eq!(calls.list().len(), 1);
+}
+
+#[test]
+fn another_node_hearing_the_same_call_keeps_a_call_of_its_own() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    let mut bound = framed_on("dmr", [2, 2]);
+    bound.insert(
+        (1, 3),
+        vec![CallBinding {
+            node: "other".to_owned(),
+            device_set: 1,
+            channel: 3,
+            gate: CallGate::Frames,
+            keep_audio: true,
+        }],
+    );
+    tracker.rebind(bound);
+    tracker.record(&record_on(2, DvFrameKind::Header, 1));
+    tracker.record(&record_from("other", 3, DvFrameKind::Header, 1));
+
+    assert_eq!(tracker.active(), 2);
+}
+
+#[test]
+fn a_talker_heard_again_after_the_hold_starts_a_call_of_their_own() {
+    let engine = Engine::with_registry(DeviceRegistry::new(), None);
+    let mut tracker = Tracker::new(Arc::new(Calls::default()), Arc::downgrade(&engine));
+    tracker.rebind(framed_on("dmr", [2, 3]));
+    tracker.record(&record_on(2, DvFrameKind::Header, 1));
+    tracker.record(&record_on(2, DvFrameKind::Terminator, 1));
+    for (_, heard) in tracker.talkers.values_mut() {
+        *heard = Instant::now()
+            .checked_sub(ECHO_HOLD)
+            .expect("up for a second");
+    }
+    tracker.record(&record_on(3, DvFrameKind::Header, 2));
+
+    assert_eq!(tracker.active(), 1, "a later call is the talker's own");
+}
