@@ -8,6 +8,7 @@ import Voices from "../components/Voices.astro";
 import Waterfall from "../components/Waterfall.astro";
 import { DEFAULT_SCENE, demoUrl, SCENES } from "../demo/scenes";
 import Page from "../layouts/Page.astro";
+import { PROGRAMMER } from "../nav";
 import { REPOSITORY, structuredData } from "../seo";
 
 const description =
@@ -85,6 +86,11 @@ const tools = [
     title: "Automation",
     text: "REST, WebSocket, MCP, event sinks.",
     href: "/docs/server/api",
+  },
+  {
+    title: PROGRAMMER.label,
+    text: "Codeplugs for AnyTone AT-D890UV and Radtel RT-4D, in the browser.",
+    href: PROGRAMMER.href,
   },
 ];
 

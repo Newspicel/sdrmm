@@ -15,6 +15,7 @@ export const DOWNLOAD: Link = { label: "Download", href: "/download" };
 export const BENCHMARKS: Link = { label: "Benchmarks", href: "/benchmarks" };
 export const MODES: Link = { label: "Modes", href: "/docs/modes" };
 export const BUSINESS: Link = { label: "Business", href: "/business" };
+export const PROGRAMMER: Link = { label: "Radio programmer", href: "https://cps.sdrmm.com" };
 export const CONTACT = `${BUSINESS.href}#contact`;
 
 export const PRIMARY: Link[] = [
@@ -33,7 +34,7 @@ export const COMMUNITY: Link[] = [
 export const FOOTER: LinkGroup[] = [
   {
     title: "Software",
-    links: [DOWNLOAD, MODES, BENCHMARKS, { label: "Changelog", href: "/changelog" }],
+    links: [DOWNLOAD, PROGRAMMER, MODES, BENCHMARKS, { label: "Changelog", href: "/changelog" }],
   },
   {
     title: "Guides",
