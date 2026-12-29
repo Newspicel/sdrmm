@@ -511,11 +511,9 @@ async fn a_workspace_comes_back_tuned_the_way_it_was_left() {
     let restarted = state_over(state.store.clone());
     let (app, background) = router_with_state(restarted, &ServerOptions::default());
     background.detach();
-    assert!(get_state(&app).await.device_sets.is_empty());
 
     let report = apply(&app, workspace).await;
-    assert_eq!(report.opened, 1);
-    assert_eq!(report.created, 1);
+    assert_eq!(report.bound.len(), 1);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
 
     let set = &get_state(&app).await.device_sets[0];

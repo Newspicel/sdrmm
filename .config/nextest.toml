@@ -26,6 +26,12 @@ threads-required = "num-test-threads"
 filter = 'binary_id(sdrmm-engine::integration) & test(/^transmit::/)'
 threads-required = "num-test-threads"
 
+# A kernel gives the GPU two seconds. CI's GPU is a software one on the same cores, so a neighbouring
+# test can starve it past that.
+[[profile.default.overrides]]
+filter = 'binary_id(sdrmm-engine) & test(/^gpu::(caf::tests::against_the_cpu|spectrum)::/)'
+threads-required = "num-test-threads"
+
 [[profile.default.overrides]]
 filter = '(binary_id(sdrmm-engine::integration) & test(/^array_/)) | (binary_id(sdrmm-array) & test(=passive_radar::runner::tests::push_never_allocates_or_blocks))'
 threads-required = "num-test-threads"
