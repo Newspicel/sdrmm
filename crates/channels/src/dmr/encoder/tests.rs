@@ -11,11 +11,12 @@ use super::{
     voice::{DmrEncoderSettings, DmrModulator},
     *,
 };
-use crate::dmr::{DmrChannel, DmrParams, INPUT_RATE_HZ};
+use crate::dmr::{DmrChannel, DmrParams, INPUT_RATE_HZ, privacy::scrambler::DmrScrambler};
 use sdrmm_decoder::{AUDIO_RATE, Channel, ChannelCtx, ChannelOutputs, NativeChannel};
 
 const ME: u32 = 2_621_001;
 const ARC4: &str = "3c9107e25a";
+const DES: &str = "3c9107e25a3c9107";
 const AES_128: &str = "3c9107e25a3c9107e25a3c9107e25a00";
 const AES_256: &str = "0000000189bfc7516484c74a89e612fffd9ca2db290e725ba437cf9ee85a8fa8";
 
@@ -69,12 +70,8 @@ fn live(tx: &mut DmrModulator, pcm: &[f32]) -> Vec<Sample> {
     iq
 }
 
-fn receiver(keys: Vec<VoiceKey>) -> DmrChannel {
-    let params = DmrParams {
-        keys,
-        ..DmrParams::default()
-    };
-    let params = ChannelParams::new("dmr", &params).expect("dmr settings");
+fn receiver(params: &DmrParams) -> DmrChannel {
+    let params = ChannelParams::new("dmr", params).expect("dmr settings");
     DmrChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings(params)).expect("dmr channel")
 }
 
@@ -83,6 +80,27 @@ fn under(privacy: DmrPrivacy, key: &str) -> Secrecy {
         privacy,
         key_id: 4,
         key: key.to_owned(),
+        ..Secrecy::default()
+    }
+}
+
+const SCRAMBLERS: [(DmrScrambler, &str); 10] = [
+    (DmrScrambler::AnytoneBasic, "1a2b"),
+    (DmrScrambler::BaofengAdvanced, AES_128),
+    (DmrScrambler::ConnectSystems, "112233445566778899"),
+    (DmrScrambler::HyteraBasic, ARC4),
+    (DmrScrambler::HyteraBasic, AES_256),
+    (DmrScrambler::Kenwood, "12345"),
+    (DmrScrambler::RetevisAdvanced, AES_128),
+    (DmrScrambler::TytBasic, "1a2b"),
+    (DmrScrambler::TytAdvanced, AES_256),
+    (DmrScrambler::TytEnhanced, AES_128),
+];
+
+fn scrambled(scrambler: DmrScrambler, key: &str) -> Secrecy {
+    Secrecy {
+        scrambler,
+        ..under(DmrPrivacy::Scrambler, key)
     }
 }
 
@@ -96,10 +114,20 @@ struct Heard {
 }
 
 fn hear(keys: Vec<VoiceKey>, iq: &[Sample]) -> Heard {
+    hear_with(
+        &DmrParams {
+            keys,
+            ..DmrParams::default()
+        },
+        iq,
+    )
+}
+
+fn hear_with(params: &DmrParams, iq: &[Sample]) -> Heard {
     let mut padded = iq.to_vec();
     padded.resize(iq.len() + 4_800, Sample::default());
-    let frames = decode(&mut receiver(keys.clone()), &padded);
-    let mut rx = receiver(keys);
+    let frames = decode(&mut receiver(params), &padded);
+    let mut rx = receiver(params);
     let mut audio = Vec::new();
     for block in padded.chunks(960) {
         let mut out = ChannelOutputs::default();
@@ -222,7 +250,12 @@ fn an_alias_is_read_whole() {
 
 #[test]
 fn every_cipher_is_undone_with_its_key_only() {
-    for (key, name) in [(ARC4, "ARC4"), (AES_128, "AES-128"), (AES_256, "AES-256")] {
+    for (key, name) in [
+        (ARC4, "ARC4"),
+        (DES, "DES"),
+        (AES_128, "AES-128"),
+        (AES_256, "AES-256"),
+    ] {
         let settings = DmrEncoderSettings {
             secrecy: enhanced(key),
             ..simplex()
@@ -241,6 +274,49 @@ fn every_cipher_is_undone_with_its_key_only() {
         assert_heard(&heard.audio);
         assert_eq!(rms(&said(&settings, Vec::new()).audio), 0.0, "{name}");
     }
+}
+
+#[test]
+fn other_brands_ciphers_are_undone_with_their_key_only() {
+    for (scrambler, key) in SCRAMBLERS {
+        let mut tx = DmrModulator::new(&DmrEncoderSettings {
+            secrecy: scrambled(scrambler, key),
+            ..simplex()
+        })
+        .expect("opens");
+        let iq = live(&mut tx, &speech(2.0));
+        let with = |scrambler_key: &str| DmrParams {
+            scrambler,
+            scrambler_key: scrambler_key.to_owned(),
+            ..DmrParams::default()
+        };
+        let heard = hear_with(&with(key), &iq);
+        assert_heard(&heard.audio);
+        let header = &heard.frames[0];
+        assert_eq!((header.source, header.destination), (Some(ME), Some(505)));
+        assert_eq!(
+            header.cipher.as_deref(),
+            Some(sdrmm_wire::SettingChoice::choice_label(scrambler))
+        );
+        let without = hear(Vec::new(), &iq);
+        assert_ne!(without.audio, heard.audio, "{scrambler:?}");
+        if matches!(scrambler, DmrScrambler::HyteraBasic | DmrScrambler::Kenwood) {
+            let clear = live(
+                &mut DmrModulator::new(&simplex()).expect("opens"),
+                &speech(2.0),
+            );
+            assert_heard(&hear_with(&with(key), &clear).audio);
+        }
+    }
+}
+
+#[test]
+fn a_text_never_goes_out_under_a_voice_cipher() {
+    let settings = DmrDataSettings {
+        station: station(DmrMode::Simplex, DmrTxSlot::One),
+        secrecy: scrambled(DmrScrambler::Kenwood, "12345"),
+    };
+    assert!(DmrDataModulator::new(&settings).is_err());
 }
 
 #[test]

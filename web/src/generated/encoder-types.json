@@ -491,7 +491,12 @@
               {
                 "value": "enhanced",
                 "label": "Enhanced",
-                "title": "ARC4 (10 hex digits), AES-128 (32) or AES-256 (64)"
+                "title": "ARC4 (10 hex digits), DES (16), AES-128 (32) or AES-256 (64)"
+              },
+              {
+                "value": "scrambler",
+                "label": "Other brand",
+                "title": "Anytone, Baofeng, Hytera, TYT and others. Voice only."
               }
             ]
           }
@@ -515,9 +520,75 @@
           ]
         },
         {
+          "key": "scrambler",
+          "label": "Scrambler",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "off",
+                "label": "Off"
+              },
+              {
+                "value": "anytone_basic",
+                "label": "Anytone Basic",
+                "title": "4 hex digits"
+              },
+              {
+                "value": "baofeng_advanced",
+                "label": "Baofeng Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "connect_systems",
+                "label": "Connect Systems",
+                "title": "18 hex digits"
+              },
+              {
+                "value": "hytera_basic",
+                "label": "Hytera Basic",
+                "title": "10, 32 or 64 hex digits"
+              },
+              {
+                "value": "kenwood",
+                "label": "Kenwood",
+                "title": "0 to 32767"
+              },
+              {
+                "value": "retevis_advanced",
+                "label": "Retevis Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "tyt_basic",
+                "label": "TYT Basic",
+                "title": "4 hex digits, simplex only"
+              },
+              {
+                "value": "tyt_advanced",
+                "label": "TYT Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "tyt_enhanced",
+                "label": "TYT Enhanced",
+                "title": "32 hex digits"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "privacy",
+              "any_of": [
+                "scrambler"
+              ]
+            }
+          ]
+        },
+        {
           "key": "key",
           "label": "Key",
-          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, AES 32 or 64",
+          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, DES 16, AES 32 or 64",
           "control": {
             "type": "text",
             "placeholder": "1 to 255, or hex digits",
@@ -530,7 +601,8 @@
               "key": "privacy",
               "any_of": [
                 "basic",
-                "enhanced"
+                "enhanced",
+                "scrambler"
               ]
             }
           ]
@@ -545,6 +617,7 @@
         "mode": "simplex",
         "my_id": 0,
         "privacy": "off",
+        "scrambler": "off",
         "slot": "one",
         "to": 9
       }
@@ -824,7 +897,7 @@
               {
                 "value": "enhanced",
                 "label": "Enhanced",
-                "title": "ARC4 (10 hex digits), AES-128 (32) or AES-256 (64)"
+                "title": "ARC4 (10 hex digits), DES (16), AES-128 (32) or AES-256 (64)"
               }
             ]
           }
@@ -850,7 +923,7 @@
         {
           "key": "key",
           "label": "Key",
-          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, AES 32 or 64",
+          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, DES 16, AES 32 or 64",
           "control": {
             "type": "text",
             "placeholder": "1 to 255, or hex digits",
@@ -863,7 +936,8 @@
               "key": "privacy",
               "any_of": [
                 "basic",
-                "enhanced"
+                "enhanced",
+                "scrambler"
               ]
             }
           ]
@@ -876,6 +950,7 @@
         "mode": "simplex",
         "my_id": 0,
         "privacy": "off",
+        "scrambler": "off",
         "slot": "one"
       }
     },

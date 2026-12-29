@@ -1,5 +1,5 @@
 //! Ciphers, hashes and text key formats the decoders share: AES (CTR, CBC, CMAC), DES, RC4,
-//! IDEA, OFB, SHA-256 and HMAC, SM2, SM3, Ed25519, hex and base64. Pure Rust, no I/O.
+//! IDEA, OFB, PC4, PC5, SHA-256 and HMAC, SM2, SM3, Ed25519, hex and base64. Pure Rust, no I/O.
 
 mod aes;
 mod des;
@@ -7,6 +7,7 @@ mod ed25519;
 mod idea;
 pub mod message_indicator;
 mod ofb;
+pub mod pukall;
 mod rc4;
 mod sm2;
 mod sm3;

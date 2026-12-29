@@ -1,16 +1,25 @@
 mod late_entry;
+mod scheme;
+pub(crate) mod scrambler;
 pub(crate) use late_entry::fragment as late_entry_fragment;
 use late_entry::{Fragment, LateEntry};
 use late_entry::{fragments as late_entry_fragments, with_fragment};
+use scheme::Scheme;
+pub(crate) use scheme::{CipherNotice, HYTERA, KIRISUN, hytera_enhanced};
+use scrambler::Scrambler;
 
 use blip25_vocoder::halfrate::frame::{Frame, pack_natural, unpack_natural};
 
-use sdrmm_crypto::{Aes, Rc4};
+use std::sync::Arc;
+
+use sdrmm_crypto::{Aes, Des, Rc4};
 
 pub(crate) const FRAME_BYTES: usize = 7;
+const FRAME_BITS: usize = 49;
 pub(crate) const ARC4_KEY_BYTES: usize = 5;
 const FRAMES_PER_SUPERFRAME: usize = 18;
-const SUPERFRAME_BYTES: usize = FRAMES_PER_SUPERFRAME * FRAME_BYTES;
+/// One more than a superframe uses, so its last frame can be read as a whole word.
+const STREAM_BYTES: usize = FRAMES_PER_SUPERFRAME * FRAME_BYTES + 1;
 const ARC4_DROP: usize = 256;
 const AES_BLOCK: usize = 16;
 const FRAMES_PER_BURST: usize = 3;
@@ -18,6 +27,7 @@ pub(crate) const MOTOROLA: u8 = 0x10;
 const DMRA: u8 = 0x20;
 const ALGORITHM_BITS: u8 = 0b111;
 const ALGORITHM_ARC4: u8 = 1;
+const ALGORITHM_DES: u8 = 2;
 const ALGORITHM_AES_128: u8 = 4;
 const ALGORITHM_AES_256: u8 = 5;
 const MAX_KEYED_REPAIRS: u16 = 2;
@@ -120,19 +130,34 @@ pub(crate) fn aes_iv(mi: u32) -> [u8; AES_BLOCK] {
 #[derive(Clone)]
 pub(crate) enum CipherKey {
     Arc4([u8; ARC4_KEY_BYTES]),
-    Aes128(Aes),
-    Aes256(Aes),
+    Des(Des, [u8; 8]),
+    Aes128(Aes, [u8; 16]),
+    Aes256(Aes, [u8; 32]),
 }
 
 impl CipherKey {
-    /// Reads a key by its length: 10 hex digits for ARC4, 32 or 64 for AES.
+    /// Reads a key by its length: 10 hex digits for ARC4, 16 for DES, 32 or 64 for AES.
     pub(crate) fn parse(hex: &str) -> Option<Self> {
         let bytes = sdrmm_crypto::hex(hex)?;
         match bytes.len() {
             ARC4_KEY_BYTES => bytes.try_into().ok().map(Self::Arc4),
-            16 => Aes::new(&bytes).map(Self::Aes128),
-            32 => Aes::new(&bytes).map(Self::Aes256),
+            8 => {
+                let key = bytes.try_into().ok()?;
+                Some(Self::Des(Des::new(key), key))
+            }
+            16 => Some(Self::Aes128(Aes::new(&bytes)?, bytes.try_into().ok()?)),
+            32 => Some(Self::Aes256(Aes::new(&bytes)?, bytes.try_into().ok()?)),
             _ => None,
+        }
+    }
+
+    /// The key as the operator entered it.
+    pub(crate) fn raw(&self) -> &[u8] {
+        match self {
+            Self::Arc4(key) => key,
+            Self::Des(_, key) => key,
+            Self::Aes128(_, key) => key,
+            Self::Aes256(_, key) => key,
         }
     }
 
@@ -144,39 +169,35 @@ impl CipherKey {
     pub(crate) fn algorithm(&self) -> u8 {
         match self {
             Self::Arc4(_) => ALGORITHM_ARC4,
-            Self::Aes128(_) => ALGORITHM_AES_128,
-            Self::Aes256(_) => ALGORITHM_AES_256,
+            Self::Des(..) => ALGORITHM_DES,
+            Self::Aes128(..) => ALGORITHM_AES_128,
+            Self::Aes256(..) => ALGORITHM_AES_256,
         }
     }
 
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Arc4(_) => "ARC4",
-            Self::Aes128(_) => "AES-128",
-            Self::Aes256(_) => "AES-256",
+            Self::Des(..) => "DES",
+            Self::Aes128(..) => "AES-128",
+            Self::Aes256(..) => "AES-256",
         }
     }
 
     fn next_message_indicator(&self, mi: u32) -> u32 {
         match self {
             Self::Arc4(_) => next_message_indicator(mi),
-            Self::Aes128(_) | Self::Aes256(_) => {
+            Self::Des(..) | Self::Aes128(..) | Self::Aes256(..) => {
                 let iv = aes_iv(mi);
                 u32::from_be_bytes([iv[4], iv[5], iv[6], iv[7]])
             }
         }
     }
 
-    /// The keystream of one superframe, seven bytes per vocoder frame.
-    fn superframe(&self, mi: u32, stream: &mut [u8; SUPERFRAME_BYTES]) {
-        stream.fill(0);
-        self.apply(mi, stream);
-    }
-
     /// Takes the cipher off a packet. Without a message indicator AES ran on each block alone.
     pub(crate) fn undo(&self, mi: u32, octets: &mut [u8]) {
         match self {
-            Self::Aes128(aes) | Self::Aes256(aes) if mi == 0 => {
+            Self::Aes128(aes, _) | Self::Aes256(aes, _) if mi == 0 => {
                 for block in octets.as_chunks_mut::<AES_BLOCK>().0 {
                     aes.decrypt(block);
                 }
@@ -185,8 +206,8 @@ impl CipherKey {
         }
     }
 
-    /// Runs the keystream of `mi` over `octets`. ARC4 drops its first 256 bytes, AES in output
-    /// feedback mode its first block.
+    /// Runs the keystream of `mi` over `octets`. ARC4 drops its first 256 bytes, DES and
+    /// AES in output feedback mode their first block.
     pub(crate) fn apply(&self, mi: u32, octets: &mut [u8]) {
         match self {
             Self::Arc4(key) => {
@@ -197,50 +218,78 @@ impl CipherKey {
                 cipher.skip(ARC4_DROP);
                 cipher.apply(octets);
             }
-            Self::Aes128(aes) | Self::Aes256(aes) => {
-                let mut block = aes_iv(mi);
-                aes.encrypt(&mut block);
-                for chunk in octets.chunks_mut(AES_BLOCK) {
-                    aes.encrypt(&mut block);
-                    for (octet, mask) in chunk.iter_mut().zip(block) {
-                        *octet ^= mask;
-                    }
-                }
+            Self::Des(des, _) => {
+                let [iv, _] = halves(aes_iv(mi));
+                feedback(|block| des.encrypt(block), iv, octets);
             }
+            Self::Aes128(aes, _) | Self::Aes256(aes, _) => {
+                feedback(|block| aes.encrypt(block), aes_iv(mi), octets);
+            }
+        }
+    }
+}
+
+fn halves(iv: [u8; AES_BLOCK]) -> [[u8; AES_BLOCK / 2]; 2] {
+    std::array::from_fn(|half| std::array::from_fn(|i| iv[half * AES_BLOCK / 2 + i]))
+}
+
+/// Output feedback without its first block.
+fn feedback<const N: usize>(encrypt: impl Fn(&mut [u8; N]), mut block: [u8; N], octets: &mut [u8]) {
+    encrypt(&mut block);
+    for chunk in octets.chunks_mut(N) {
+        encrypt(&mut block);
+        for (octet, mask) in chunk.iter_mut().zip(block) {
+            *octet ^= mask;
         }
     }
 }
 
 /// The keystream of a keyed call, a superframe at a time, stepping its message indicator along.
 pub(crate) struct Keystream {
-    key: CipherKey,
-    mi: u32,
-    stream: [u8; SUPERFRAME_BYTES],
+    scheme: Scheme,
+    mi: u64,
+    stream: [u8; STREAM_BYTES],
 }
 
 impl Keystream {
-    pub(crate) fn new(key: CipherKey, mi: u32) -> Self {
-        let mut stream = [0; SUPERFRAME_BYTES];
-        key.superframe(mi, &mut stream);
-        Self { key, mi, stream }
+    pub(crate) fn new(scheme: impl Into<Scheme>, mi: u64) -> Self {
+        let mut keystream = Self {
+            scheme: scheme.into(),
+            mi,
+            stream: [0; STREAM_BYTES],
+        };
+        keystream.scheme.apply(keystream.mi, &mut keystream.stream);
+        keystream
     }
 
     pub(crate) fn next_superframe(&mut self) {
-        self.mi = self.key.next_message_indicator(self.mi);
-        self.key.superframe(self.mi, &mut self.stream);
+        self.mi = self.next_message_indicator();
+        self.stream.fill(0);
+        self.scheme.apply(self.mi, &mut self.stream);
     }
 
     /// The message indicator of the superframe after this one.
-    fn next_message_indicator(&self) -> u32 {
-        self.key.next_message_indicator(self.mi)
+    fn next_message_indicator(&self) -> u64 {
+        self.scheme.next_message_indicator(self.mi)
+    }
+
+    /// What this superframe spreads for late entry, for the ciphers that do.
+    fn late_fragments(&self) -> Option<LateFragments> {
+        self.scheme
+            .has_late_entry()
+            .then(|| late_entry_fragments(self.next_message_indicator() as u32))
     }
 
     /// The keystream of the `index`th vocoder frame of the current superframe.
     pub(crate) fn frame(&self, index: usize) -> [u8; FRAME_BYTES] {
-        let at = index.min(FRAMES_PER_SUPERFRAME - 1) * FRAME_BYTES;
-        std::array::from_fn(|i| self.stream[at + i])
+        let at = index.min(FRAMES_PER_SUPERFRAME - 1) * self.scheme.stride();
+        let word = std::array::from_fn(|i| self.stream[at / 8 + i]);
+        let aligned = (u64::from_be_bytes(word) << (at % 8)).to_be_bytes();
+        std::array::from_fn(|i| aligned[i])
     }
 }
+
+type LateFragments = [[u8; FRAMES_PER_BURST]; FRAMES_PER_SUPERFRAME / FRAMES_PER_BURST];
 
 /// Hides a call's vocoder frames in the order they are sent.
 pub(crate) enum Encipher {
@@ -249,17 +298,31 @@ pub(crate) enum Encipher {
     Keyed {
         keystream: Box<Keystream>,
         /// What the superframe on the air spreads for late entry.
-        fragments: [[u8; FRAMES_PER_BURST]; FRAMES_PER_SUPERFRAME / FRAMES_PER_BURST],
+        fragments: Option<LateFragments>,
+        position: usize,
+    },
+    Scrambled {
+        scrambler: Arc<Scrambler>,
         position: usize,
     },
 }
 
 impl Encipher {
     pub(crate) fn keyed(key: CipherKey, mi: u32) -> Self {
-        let keystream = Box::new(Keystream::new(key, mi));
+        Self::under(Keystream::new(key, mi.into()))
+    }
+
+    /// The cipher `notice` names, where one of `keys` fits.
+    #[cfg(any(test, feature = "synth"))]
+    pub(crate) fn noticed(notice: &CipherNotice, keys: &[(u8, CipherKey)]) -> Option<Self> {
+        let scheme = notice.scheme(keys)?;
+        Some(Self::under(Keystream::new(scheme, notice.mi)))
+    }
+
+    fn under(keystream: Keystream) -> Self {
         Self::Keyed {
-            fragments: late_entry_fragments(keystream.next_message_indicator()),
-            keystream,
+            fragments: keystream.late_fragments(),
+            keystream: Box::new(keystream),
             position: 0,
         }
     }
@@ -275,21 +338,45 @@ impl Encipher {
             } => {
                 if *position == FRAMES_PER_SUPERFRAME {
                     keystream.next_superframe();
-                    *fragments = late_entry_fragments(keystream.next_message_indicator());
+                    *fragments = keystream.late_fragments();
                     *position = 0;
                 }
                 let at = *position;
                 *position += 1;
-                if frame != SILENCE {
+                if frame != SILENCE || keystream.scheme.masks_silence() {
                     xor(&mut frame, keystream.frame(at));
-                    let mut info = unpack_natural(&frame);
-                    let fragment = fragments[at / FRAMES_PER_BURST][at % FRAMES_PER_BURST];
-                    info[3] = with_fragment(info[3], fragment);
-                    frame = pack_natural(&info);
+                    if let Some(fragments) = fragments {
+                        let mut info = unpack_natural(&frame);
+                        let fragment = fragments[at / FRAMES_PER_BURST][at % FRAMES_PER_BURST];
+                        info[3] = with_fragment(info[3], fragment);
+                        frame = pack_natural(&info);
+                    }
                 }
+            }
+            Self::Scrambled {
+                scrambler,
+                position,
+            } => {
+                scrambler.hide(*position, &mut frame);
+                *position = (*position + 1) % FRAMES_PER_SUPERFRAME;
             }
         }
         frame
+    }
+
+    /// Hides a burst's coded frames, for the ciphers that work on those.
+    pub(crate) fn socket(&self, coded: &mut [bool; 72 * FRAMES_PER_BURST]) {
+        let Self::Scrambled { scrambler, .. } = self else {
+            return;
+        };
+        for (index, frame) in coded.as_chunks_mut::<72>().0.iter_mut().enumerate() {
+            for (bit, mask) in frame
+                .iter_mut()
+                .zip(scrambler.air_mask(index).into_iter().flatten())
+            {
+                *bit ^= mask;
+            }
+        }
     }
 }
 
@@ -317,6 +404,8 @@ pub(super) struct Privacy {
     late_mi: Option<u32>,
     /// The keystream already stands on the next superframe's MI, so its start must not step it.
     fresh: bool,
+    /// What a link control inside the voice said about the next superframe.
+    announced: Option<Keystream>,
 }
 
 impl Privacy {
@@ -328,6 +417,7 @@ impl Privacy {
             late: LateEntry::default(),
             late_mi: None,
             fresh: false,
+            announced: None,
         }
     }
 
@@ -337,6 +427,7 @@ impl Privacy {
         self.late = LateEntry::default();
         self.late_mi = None;
         self.fresh = false;
+        self.announced = None;
     }
 
     /// Link control without a PI header: Motorola's encrypted voice user is Basic Privacy.
@@ -354,17 +445,26 @@ impl Privacy {
         }
     }
 
-    pub(super) fn pi_header(
-        &mut self,
-        algorithm: u8,
-        key_id: u8,
-        mi: u32,
-        keys: &[(u8, CipherKey)],
-    ) {
-        let key = keys
-            .iter()
-            .find(|(id, key)| *id == key_id && key.algorithm() == algorithm & ALGORITHM_BITS);
-        self.keystream = key.map(|(_, key)| Keystream::new(key.clone(), mi));
+    /// Whether the signalling named the cipher, so nothing else can be over the call.
+    pub(super) fn named(&self) -> bool {
+        matches!(self.cipher, Cipher::Keyed | Cipher::Keyless)
+    }
+
+    /// Signalling inside the voice names the cipher of the superframe to come.
+    pub(super) fn announce(&mut self, notice: &CipherNotice, keys: &[(u8, CipherKey)]) {
+        self.announced = notice
+            .scheme(keys)
+            .map(|scheme| Keystream::new(scheme, notice.mi));
+        if self.announced.is_none() {
+            self.cipher = Cipher::Keyless;
+        }
+    }
+
+    pub(super) fn pi_header(&mut self, notice: &CipherNotice, keys: &[(u8, CipherKey)]) {
+        self.keystream = notice
+            .scheme(keys)
+            .map(|scheme| Keystream::new(scheme, notice.mi));
+        self.announced = None;
         self.cipher = if self.keystream.is_some() {
             Cipher::Keyed
         } else {
@@ -380,8 +480,10 @@ impl Privacy {
         let previous = self.late_mi.replace(mi);
         match (&self.cipher, &mut self.keystream) {
             (Cipher::Keyed, Some(keystream)) => {
-                if keystream.key.next_message_indicator(keystream.mi) != mi {
-                    *keystream = Keystream::new(keystream.key.clone(), mi);
+                if keystream.scheme.has_late_entry()
+                    && keystream.next_message_indicator() != u64::from(mi)
+                {
+                    *keystream = Keystream::new(keystream.scheme.clone(), mi.into());
                     self.fresh = true;
                 }
             }
@@ -393,7 +495,7 @@ impl Privacy {
                     .iter()
                     .filter(|(_, key)| key.next_message_indicator(previous) == mi);
                 if let (Some((_, key)), None) = (fitting.next(), fitting.next()) {
-                    self.keystream = Some(Keystream::new(key.clone(), mi));
+                    self.keystream = Some(Keystream::new(key.clone(), mi.into()));
                     self.cipher = Cipher::Keyed;
                     self.fresh = true;
                 }
@@ -429,6 +531,11 @@ impl Privacy {
     }
 
     fn undo(&mut self, position: usize, new_superframe: bool, decoded: &mut Frame) -> bool {
+        if new_superframe && let Some(announced) = self.announced.take() {
+            self.keystream = Some(announced);
+            self.cipher = Cipher::Keyed;
+            self.fresh = true;
+        }
         let lost = decoded.errors[0] == u8::MAX;
         let mut bytes = pack_natural(&decoded.info);
         let playable = match &mut self.cipher {
@@ -469,7 +576,7 @@ impl Privacy {
             Cipher::Keyed => self
                 .keystream
                 .as_ref()
-                .map(|keystream| keystream.key.name().to_owned()),
+                .map(|keystream| keystream.scheme.name().to_owned()),
             _ => None,
         }
     }
@@ -503,6 +610,41 @@ mod tests {
         for refused in ["", "0", "256", "+1", "12G4", "12345"] {
             assert_eq!(parse_basic_key(refused), None, "{refused}");
         }
+    }
+
+    fn notice(algorithm: u8, key_id: u8, mi: u32) -> CipherNotice {
+        CipherNotice {
+            vendor: MOTOROLA,
+            algorithm,
+            key_id,
+            mi: mi.into(),
+        }
+    }
+
+    #[test]
+    fn a_hytera_call_joined_late_starts_with_the_superframe_its_signalling_names() {
+        let notice = CipherNotice {
+            vendor: HYTERA,
+            algorithm: 2,
+            key_id: 7,
+            mi: 0x01_0203_0405,
+        };
+        let keys = [(7, key("1122334455"))];
+        let speech = [0x35; FRAME_BYTES];
+        let mut privacy = Privacy::new();
+        privacy.link_control(true, Some(HYTERA));
+        privacy.announce(&notice, &keys);
+        assert!(!privacy.decipher(5, 2, &mut clean(speech), [0; 4], &keys));
+        let mut sender = Keystream::new(notice.scheme(&keys).expect("scheme"), notice.mi);
+        for _ in 0..2 {
+            for position in 0..FRAMES_PER_SUPERFRAME {
+                let mut frame = masked(speech, sender.frame(position));
+                assert!(privacy.decipher(position / 3, position % 3, &mut frame, [0; 4], &keys));
+                assert_eq!(frame.info, clean(speech).info, "frame {position}");
+            }
+            sender.next_superframe();
+        }
+        assert_eq!(privacy.label().as_deref(), Some("Hytera Enhanced"));
     }
 
     fn clean(bytes: [u8; FRAME_BYTES]) -> Frame {
@@ -624,15 +766,24 @@ mod tests {
     #[test]
     fn keys_are_read_by_their_length() {
         assert_eq!(key("1122334455").algorithm(), ALGORITHM_ARC4);
+        assert_eq!(key("1122334455667788").algorithm(), ALGORITHM_DES);
         assert_eq!(key(&"00".repeat(16)).algorithm(), ALGORITHM_AES_128);
         assert_eq!(key(&"00".repeat(32)).algorithm(), ALGORITHM_AES_256);
         assert!(CipherKey::parse("11223344").is_none());
     }
 
     #[test]
+    fn only_des_enciphers_silence() {
+        for (hex, clear) in [("0102030405", true), ("0102030405060708", false)] {
+            let mut cipher = Encipher::keyed(key(hex), 0x0102_0304);
+            assert_eq!(cipher.frame(SILENCE) == SILENCE, clear, "{hex}");
+        }
+    }
+
+    #[test]
     fn keyed_calls_send_silence_in_the_clear() {
         let mut privacy = Privacy::new();
-        privacy.pi_header(0x21, 7, 0x0102_0304, &[(7, key("0102030405"))]);
+        privacy.pi_header(&notice(0x21, 7, 0x0102_0304), &[(7, key("0102030405"))]);
         let mut frame = clean(SILENCE);
         assert!(privacy.decipher(0, 0, &mut frame, [0; 4], &[]));
         assert_eq!(pack_natural(&frame.info), SILENCE);
@@ -643,7 +794,10 @@ mod tests {
     fn a_call_stays_locked_without_its_key_id_or_algorithm() {
         for (algorithm, key_id) in [(1, 9), (5, 7)] {
             let mut privacy = Privacy::new();
-            privacy.pi_header(algorithm, key_id, 0x0102_0304, &[(7, key("0102030405"))]);
+            privacy.pi_header(
+                &notice(algorithm, key_id, 0x0102_0304),
+                &[(7, key("0102030405"))],
+            );
             let mut frame = clean(SILENCE);
             assert!(!privacy.decipher(0, 0, &mut frame, [0; 4], &[]));
             assert_eq!(privacy.label(), None);
@@ -687,7 +841,7 @@ mod tests {
                     && let (Some(algorithm), Some(mi)) = (frame.algorithm, frame.mi)
                 {
                     privacy.link_control(true, Some(MOTOROLA));
-                    privacy.pi_header(algorithm, key_id, mi as u32, &keys);
+                    privacy.pi_header(&notice(algorithm, key_id, mi as u32), &keys);
                     start = Some(index);
                 }
                 let bits: [bool; 72] =

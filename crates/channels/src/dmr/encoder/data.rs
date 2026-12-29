@@ -57,7 +57,7 @@ pub struct DmrDataSettings {
 impl DmrDataSettings {
     fn form() -> Vec<SettingField> {
         let mut form = Station::form();
-        form.extend(Secrecy::form());
+        form.extend(Secrecy::text_form());
         form
     }
 }
@@ -189,7 +189,7 @@ impl NativeModulator for DmrDataModulator {
         settings_within(TYPE_ID, settings, DmrDataSettings::form)?;
         Ok(Self {
             station: settings.station.clone(),
-            secret: settings.secrecy.secret(),
+            secret: settings.secrecy.text_secret(),
             indicators: Indicators::default(),
             keyer: Keyer::new(settings.station.framing(), settings.station.color_code),
             queue: TxQueue::lasting(TYPE_ID, BURSTS_PER_S, MAX_TEXT_S),

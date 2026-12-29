@@ -6978,7 +6978,7 @@
         {
           "key": "keys",
           "label": "Keys",
-          "title": "ARC4 or AES key per key ID. Basic Privacy needs no key.",
+          "title": "ARC4, DES or AES key per key ID. Basic Privacy needs no key.",
           "control": {
             "type": "list",
             "item": [
@@ -6997,7 +6997,7 @@
                 "label": "Key",
                 "control": {
                   "type": "text",
-                  "placeholder": "10, 32 or 64 hex digits",
+                  "placeholder": "10, 16, 32 or 64 hex digits",
                   "optional": false,
                   "secret": true,
                   "max_len": 64
@@ -7008,6 +7008,95 @@
           },
           "quiet": [
             []
+          ]
+        },
+        {
+          "key": "scrambler",
+          "label": "Scrambler",
+          "title": "A cipher the radios use without naming it. Applied to every call.",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "off",
+                "label": "Off"
+              },
+              {
+                "value": "anytone_basic",
+                "label": "Anytone Basic",
+                "title": "4 hex digits"
+              },
+              {
+                "value": "baofeng_advanced",
+                "label": "Baofeng Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "connect_systems",
+                "label": "Connect Systems",
+                "title": "18 hex digits"
+              },
+              {
+                "value": "hytera_basic",
+                "label": "Hytera Basic",
+                "title": "10, 32 or 64 hex digits"
+              },
+              {
+                "value": "kenwood",
+                "label": "Kenwood",
+                "title": "0 to 32767"
+              },
+              {
+                "value": "retevis_advanced",
+                "label": "Retevis Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "tyt_basic",
+                "label": "TYT Basic",
+                "title": "4 hex digits, simplex only"
+              },
+              {
+                "value": "tyt_advanced",
+                "label": "TYT Advanced",
+                "title": "32 or 64 hex digits"
+              },
+              {
+                "value": "tyt_enhanced",
+                "label": "TYT Enhanced",
+                "title": "32 hex digits"
+              }
+            ]
+          },
+          "quiet": [
+            "off"
+          ]
+        },
+        {
+          "key": "scrambler_key",
+          "label": "Scrambler key",
+          "control": {
+            "type": "text",
+            "placeholder": "Key",
+            "optional": false,
+            "secret": true,
+            "max_len": 64
+          },
+          "when": [
+            {
+              "key": "scrambler",
+              "any_of": [
+                "anytone_basic",
+                "baofeng_advanced",
+                "connect_systems",
+                "hytera_basic",
+                "kenwood",
+                "retevis_advanced",
+                "tyt_basic",
+                "tyt_advanced",
+                "tyt_enhanced"
+              ]
+            }
           ]
         }
       ],

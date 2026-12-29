@@ -8,7 +8,7 @@ use sdrmm_modem::synth::bits;
 use super::{
     CACH_BITS, CSBK_MASK, DT_CSBK, DT_TERMINATOR_WITH_LC, DT_VOICE_LC_HEADER, LCSS_CONTINUATION,
     LCSS_FIRST, LCSS_LAST, PI_HEADER_MASK, TERMINATOR_LC_MASK, VOICE_LC_HEADER_MASK, crc8_dmr,
-    privacy::{FRAME_BYTES, MOTOROLA},
+    privacy::{FRAME_BYTES, MOTOROLA, scrambler::KENWOOD},
 };
 use sdrmm_codec::voice::half_rate_air;
 
@@ -94,10 +94,12 @@ impl Call {
         lc
     }
 
-    /// The link control an enciphered call carries, under Motorola's feature set.
-    pub(crate) fn motorola_link_control(&self) -> Vec<bool> {
+    /// The link control an enciphered call carries, under its maker's feature set. Kenwood also
+    /// marks it protected.
+    pub(crate) fn vendor_link_control(&self, vendor: u8) -> Vec<bool> {
         let mut lc = self.link_control();
-        lc[8..16].copy_from_slice(&bits(u64::from(MOTOROLA), 8));
+        lc[0] = vendor == KENWOOD;
+        lc[8..16].copy_from_slice(&bits(u64::from(vendor), 8));
         lc
     }
 }

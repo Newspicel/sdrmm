@@ -2,6 +2,7 @@ use sdrmm_decoder::voice::keys_field;
 use sdrmm_decoder::voice::with_vocoder;
 use sdrmm_dsp::field_msb;
 use sdrmm_wire::{FrameSync, LAND_MOBILE, SignalSignature, SyncPulse};
+use sdrmm_wire::{MAX_VOICE_KEY_DIGITS, SettingChoice as _};
 mod air;
 mod encoder;
 mod model;
@@ -34,7 +35,10 @@ use sdrmm_modem::cpm::c4fm::{DibitWindow, c4fm_demod, c4fm_params};
 pub(crate) mod packet;
 pub(crate) mod privacy;
 mod trunk;
-use privacy::{CipherKey, Privacy, late_entry_fragment};
+use privacy::{
+    CipherKey, CipherNotice, HYTERA, KIRISUN, Privacy, late_entry_fragment,
+    scrambler::{DmrScrambler, KENWOOD, Scrambler},
+};
 use sdrmm_decoder::{
     Channel, ChannelCtx, ChannelError, ChannelOutputs, NativeChannel, Tally, check_input_rate,
 };
@@ -110,6 +114,8 @@ pub(crate) const TRELLIS_STEPS: usize = TRELLIS_DIBITS / 2;
 const VOICE_LC_HEADER_MASK: [u8; 3] = [0x96, 0x96, 0x96];
 const TERMINATOR_LC_MASK: [u8; 3] = [0x99, 0x99, 0x99];
 const PI_HEADER_MASK: u16 = 0x6969;
+const PI_ALGORITHM: u8 = 0b111;
+const SERVICE_PRIVACY: u8 = 0x40;
 const CSBK_MASK: u16 = 0xA5A5;
 const MBC_HEADER_MASK: u16 = 0xAAAA;
 const DATA_HEADER_MASK: u16 = 0xCCCC;
@@ -249,7 +255,9 @@ impl Channel for DmrChannel {
         _out: &mut ChannelOutputs,
     ) -> Result<(), ChannelError> {
         let params = params(&settings)?;
+        let scrambler = scrambler(&params)?;
         self.decoder.keys = cipher_keys(&params.keys)?;
+        self.decoder.scrambler = scrambler;
         self.decoder.params = params;
         Ok(())
     }
@@ -276,9 +284,11 @@ impl Channel for DmrChannel {
 impl DmrChannel {
     fn with_params(ctx: ChannelCtx, params: DmrParams) -> Result<Self, ChannelError> {
         let keys = cipher_keys(&params.keys)?;
+        let scrambler = scrambler(&params)?;
         let port = params.vocoder.clone();
         let mut decoder = Decoder::new(params);
         decoder.keys = keys;
+        decoder.scrambler = scrambler;
         for slot in &mut decoder.slots {
             slot.voice =
                 MbeDecoder::half_rate().with_chip(open_chip(port.as_deref(), ChipRate::Half)?);
@@ -294,6 +304,10 @@ impl DmrChannel {
 
 type CipherKeys = Vec<(u8, CipherKey)>;
 
+fn scrambler(params: &DmrParams) -> Result<Option<Scrambler>, ChannelError> {
+    Scrambler::new(params.scrambler, &params.scrambler_key).map_err(ChannelError::InvalidSettings)
+}
+
 fn cipher_keys(entries: &[VoiceKey]) -> Result<CipherKeys, ChannelError> {
     entries
         .iter()
@@ -308,7 +322,7 @@ fn cipher_keys(entries: &[VoiceKey]) -> Result<CipherKeys, ChannelError> {
                 .map(|key| (key_id, key))
                 .ok_or_else(|| {
                     ChannelError::InvalidSettings(format!(
-                        "a DMR key is 10 (ARC4), 32 or 64 (AES) hex digits, got {:?}",
+                        "a DMR key is 10 (ARC4), 16 (DES), 32 or 64 (AES) hex digits, got {:?}",
                         entry.key
                     ))
                 })
@@ -329,6 +343,9 @@ enum Pending {
 struct Decoder {
     params: DmrParams,
     keys: CipherKeys,
+    scrambler: Option<Scrambler>,
+    /// Whether the site showed itself as Hytera XPT, whose calls share a feature set with others.
+    xpt: bool,
     window: DibitWindow,
     pending: Pending,
     countdown: usize,
@@ -369,6 +386,7 @@ struct SlotState {
     embedded: Vec<Soft>,
     embedded_errors: u32,
     encrypted: Option<bool>,
+    vendor: Option<u8>,
     privacy: Privacy,
     talker_alias: TalkerAlias,
     voice: MbeDecoder,
@@ -381,6 +399,7 @@ impl SlotState {
             embedded: Vec::with_capacity(Bptc128::CODED_BITS),
             embedded_errors: 0,
             encrypted: None,
+            vendor: None,
             privacy: Privacy::new(),
             talker_alias: TalkerAlias::default(),
             voice: MbeDecoder::half_rate(),
@@ -393,6 +412,8 @@ impl Decoder {
         Self {
             params,
             keys: Vec::new(),
+            scrambler: None,
+            xpt: false,
             window: DibitWindow::new(SLOT_SYMBOLS),
             pending: Pending::None,
             countdown: 0,
@@ -515,10 +536,10 @@ impl Decoder {
                 self.open_call(slot, cach);
                 self.track_encryption(index, &frame);
                 self.slots[index].voice.reset();
-                frame.cipher = self.slots[index].privacy.label();
+                frame.cipher = self.cipher_label(index);
             }
             DvFrameKind::Terminator => {
-                frame.cipher = self.slots[index].privacy.label();
+                frame.cipher = self.cipher_label(index);
                 self.end_call(index);
             }
             _ => {}
@@ -589,6 +610,7 @@ impl Decoder {
     fn end_call(&mut self, index: usize) {
         self.calls[index] = None;
         self.slots[index].encrypted = None;
+        self.slots[index].vendor = None;
         self.slots[index].privacy.reset();
         self.slots[index].voice.reset();
         self.floor.release(index);
@@ -618,7 +640,7 @@ impl Decoder {
         }
         if let Some(mut frame) = self.embedded_signalling(index, slot) {
             self.track_encryption(index, &frame);
-            frame.cipher = self.slots[index].privacy.label();
+            frame.cipher = self.cipher_label(index);
             self.emit(&frame, out);
         }
         let burst = usize::from(VOICE_FOLLOWERS - self.followers[index]);
@@ -626,10 +648,28 @@ impl Decoder {
         self.schedule_follower(index);
     }
 
+    /// The scrambler over the call on a slot, where nothing in its signalling names a cipher.
+    fn scrambler(&self, index: usize) -> Option<&Scrambler> {
+        let slot = &self.slots[index];
+        self.scrambler.as_ref().filter(|scrambler| {
+            !slot.privacy.named()
+                && slot
+                    .encrypted
+                    .is_some_and(|encrypted| scrambler.covers(encrypted, slot.vendor))
+        })
+    }
+
+    fn cipher_label(&self, index: usize) -> Option<String> {
+        self.scrambler(index)
+            .map(|scrambler| scrambler.name().to_owned())
+            .or_else(|| self.slots[index].privacy.label())
+    }
+
     fn track_encryption(&mut self, index: usize, frame: &DvFrame) {
         if let Some(encrypted) = frame.encrypted {
             let state = &mut self.slots[index];
             state.encrypted = Some(encrypted);
+            state.vendor = frame.manufacturer_id;
             state.privacy.link_control(encrypted, frame.manufacturer_id);
         }
     }
@@ -654,10 +694,20 @@ impl Decoder {
         coded[HALF_PAYLOAD_BITS..].copy_from_slice(&self.coded[156..BURST_BITS]);
         let frames = payload.as_chunks::<VOCODER_FRAME_BITS>().0;
         let soft = coded.as_chunks::<VOCODER_FRAME_BITS>().0;
+        let scrambled = self.scrambler(index).is_some();
         for (position, (frame, soft)) in frames.iter().zip(soft).enumerate() {
+            let scrambler = self.scrambler.as_ref().filter(|_| scrambled);
             let state = &mut self.slots[index];
-            let mut decoded = half_soft_frame(frame);
-            let playable = match state.encrypted {
+            let mut frame = *frame;
+            if let Some(scrambler) = scrambler {
+                scrambler.unmask(position, &mut frame);
+            }
+            let mut decoded = half_soft_frame(&frame);
+            if let Some(scrambler) = scrambler {
+                scrambler.uncover(burst * VOCODER_FRAMES_PER_BURST + position, &mut decoded);
+            }
+            let playable = match state.encrypted.filter(|_| !scrambled) {
+                None if scrambled => true,
                 Some(false) => true,
                 Some(true) => state.privacy.decipher(
                     burst,
@@ -669,7 +719,8 @@ impl Decoder {
                 None => false,
             };
             let lost = decoded.errors[0] == u8::MAX;
-            let heard = playable && (state.encrypted == Some(false) || !lost);
+            let clear = !scrambled && state.encrypted == Some(false);
+            let heard = playable && (clear || !lost);
             if !self.floor.take(index, heard) {
                 continue;
             }
@@ -758,29 +809,60 @@ impl Decoder {
                 frame.data = Some(hex_bits(&payload[..80]));
                 frame
             }
-            DT_PI_HEADER => {
-                let mut frame = self.checked_block(&payload, PI_HEADER_MASK, errors)?;
-                frame.kind = DvFrameKind::Header;
-                frame.encrypted = Some(true);
-                frame.algorithm_id = Some(field_msb(&payload, 5, 3) as u8);
-                let fid = field_msb(&payload, 8, 8) as u8;
-                set_dmr_vendor(&mut frame, fid);
-                let algorithm = field_msb(&payload, 5, 3) as u8;
-                let key_id = field_msb(&payload, 16, 8) as u8;
-                let mi = field_msb(&payload, 24, 32);
-                self.slots[index]
-                    .privacy
-                    .pi_header(algorithm, key_id, mi, &self.keys);
-                frame.key_id = Some(u16::from(key_id));
-                frame.message_indicator = Some(format!("{mi:08X}"));
-                frame.destination = Some(field_msb(&payload, 56, 24));
-                frame
-            }
+            DT_PI_HEADER => self.privacy_header(index, &payload, errors)?,
             _ => return None,
         };
         frame.slot = frame.slot.or(slot);
         frame.color_code = Some(colour);
         frame.errors_corrected = errors;
+        Some(frame)
+    }
+
+    fn privacy_header(
+        &mut self,
+        index: usize,
+        payload: &[bool; 96],
+        errors: u32,
+    ) -> Option<DvFrame> {
+        pack_msb_into(&payload[..80], &mut self.bytes);
+        let (mut frame, notice) = if let Some(notice) = CipherNotice::hytera(&self.bytes) {
+            (dv_frame(DvFrameKind::Header), notice)
+        } else {
+            let mut frame = self.checked_block(payload, PI_HEADER_MASK, errors)?;
+            let [algorithm, vendor, key_id] = [0, 8, 16].map(|at| field_msb(payload, at, 8) as u8);
+            let mi = field_msb(payload, 24, 32);
+            let destination = field_msb(payload, 56, 24);
+            frame.destination = Some(destination);
+            let notice = if vendor == KIRISUN {
+                CipherNotice::kirisun(algorithm, destination, mi)
+            } else {
+                CipherNotice {
+                    vendor,
+                    algorithm: algorithm & PI_ALGORITHM,
+                    key_id,
+                    mi: u64::from(mi),
+                }
+            };
+            (frame, notice)
+        };
+        self.slots[index].privacy.pi_header(&notice, &self.keys);
+        frame.kind = DvFrameKind::Header;
+        notice_readout(&notice, &mut frame);
+        Some(frame)
+    }
+
+    /// Hytera sends its cipher in place of a link control, under a checksum of its own.
+    fn hytera_notice(&mut self, index: usize, inside_voice: bool) -> Option<DvFrame> {
+        let notice = CipherNotice::hytera(&self.bytes[..LC_BITS / 8])?;
+        let privacy = &mut self.slots[index].privacy;
+        if inside_voice {
+            privacy.announce(&notice, &self.keys);
+        } else {
+            privacy.pi_header(&notice, &self.keys);
+        }
+        let mut frame = dv_frame(DvFrameKind::Header);
+        frame.crc_verified = Some(true);
+        notice_readout(&notice, &mut frame);
         Some(frame)
     }
 
@@ -826,6 +908,9 @@ impl Decoder {
             *byte ^= m;
         }
         if rs129_parity(lc) != received {
+            if let Some(frame) = self.hytera_notice(index, false) {
+                return Some(frame);
+            }
             self.reject();
             return None;
         }
@@ -855,6 +940,7 @@ impl Decoder {
             (0, 4 | 5 | 48 | 51 | 53 | 54 | 55) => frame.group_call = Some(false),
             _ => {}
         }
+        self.xpt |= fid == HYTERA && matches!(opcode, 0x0A | 0x0B);
         decode_vendor_csbk(&mut frame, fid, opcode, payload);
         decode_tier_three_csbk(&mut frame, fid, opcode, payload, self.tier_three);
         self.tier_three |= frame.trunk_protocol.as_deref() == Some(TIER_THREE.id);
@@ -970,20 +1056,12 @@ impl Decoder {
         let fid = field_msb(lc, 8, 8) as u8;
         let mut frame = dv_frame(DvFrameKind::Header);
         set_dmr_vendor(&mut frame, fid);
+        let services = field_msb(lc, 16, 8) as u8;
+        let hytera_basic = !self.xpt && services == SERVICE_PRIVACY;
         match (fid, flco) {
-            (0 | 0x06, 0 | 3) | (0x10, 0) => {
-                frame.group_call = Some(flco == 0);
-                frame.destination = Some(field_msb(lc, 24, 24));
-                frame.source = Some(field_msb(lc, 48, 24));
-                frame.encrypted = Some(lc[17]);
-                frame.emergency = Some(lc[16]);
-                if fid != 0 {
-                    frame.opcode = Some(format!(
-                        "{} voice channel user",
-                        frame.vendor.map_or("vendor", Vendor::label)
-                    ));
-                }
-            }
+            (0 | 0x06, 0 | 3) | (0x10, 0) => voice_user(&mut frame, lc),
+            (KENWOOD, 0 | 3) if lc[17] => voice_user(&mut frame, lc),
+            (HYTERA, 0 | 3) if hytera_basic => voice_user(&mut frame, lc),
             (0, 4..=7) => {
                 frame.opcode = Some(talker_alias_opcode(flco).to_owned());
                 frame.talker_alias = self.slots[index].talker_alias.update(flco, lc);
@@ -1012,6 +1090,7 @@ impl Decoder {
                 frame.rest_channel = Some(field_msb(lc, 52, 4) as u16);
             }
             (0x68, 0 | 3 | 9) => {
+                self.xpt |= flco == 9;
                 HYTERA_XPT.mark(&mut frame);
                 frame.opcode = Some(
                     if flco == 9 {
@@ -1038,6 +1117,7 @@ impl Decoder {
                 let vendor = frame.vendor.map_or("vendor", Vendor::label);
                 frame.opcode = Some(format!("{vendor} FLCO {flco}, unparsed"));
                 frame.data = Some(hex_bits(&lc[16..72]));
+                frame.encrypted = (fid == KIRISUN).then_some(lc[17]);
             }
         }
         frame
@@ -1098,11 +1178,14 @@ impl Decoder {
         }
         pack_msb_into(&lc, &mut self.bytes);
         let sum = self.bytes.iter().map(|&b| u32::from(b)).sum::<u32>() % 31;
-        if sum != checksum {
+        let mut frame = if sum == checksum {
+            self.decode_lc(index, &lc)
+        } else if let Some(frame) = self.hytera_notice(index, true) {
+            frame
+        } else {
             self.reject();
             return None;
-        }
-        let mut frame = self.decode_lc(index, &lc);
+        };
         frame.crc_verified = Some(true);
         frame.kind = DvFrameKind::Voice;
         frame.slot = slot;
@@ -1115,6 +1198,32 @@ impl Decoder {
         self.slots[index].embedded.clear();
         self.slots[index].embedded_errors = 0;
     }
+}
+
+fn voice_user(frame: &mut DvFrame, lc: &[bool]) {
+    frame.group_call = Some(field_msb(lc, 2, 6) == 0);
+    frame.destination = Some(field_msb(lc, 24, 24));
+    frame.source = Some(field_msb(lc, 48, 24));
+    frame.encrypted = Some(lc[17]);
+    frame.emergency = Some(lc[16]);
+    if frame.manufacturer_id != Some(0) {
+        frame.opcode = Some(format!(
+            "{} voice channel user",
+            frame.vendor.map_or("vendor", Vendor::label)
+        ));
+    }
+}
+
+fn notice_readout(notice: &CipherNotice, frame: &mut DvFrame) {
+    set_dmr_vendor(frame, notice.vendor);
+    frame.encrypted = Some(true);
+    frame.algorithm_id = Some(notice.algorithm);
+    frame.key_id = (notice.vendor != KIRISUN).then_some(u16::from(notice.key_id));
+    frame.message_indicator = Some(if notice.vendor == HYTERA {
+        format!("{:010X}", notice.mi)
+    } else {
+        format!("{:08X}", notice.mi)
+    });
 }
 
 fn slot_index(slot: Option<u8>) -> Option<usize> {
@@ -1806,7 +1915,8 @@ fn cipher_readout(cipher: packet::PacketCipher, frame: &mut DvFrame) {
     frame.encrypted = Some(true);
     frame.algorithm_id = Some(cipher.algorithm);
     frame.key_id = Some(u16::from(cipher.key_id));
-    frame.message_indicator = (cipher.mi != 0).then(|| format!("{:08X}", cipher.mi));
+    let digits = if cipher.vendor == HYTERA { 10 } else { 8 };
+    frame.message_indicator = (cipher.mi != 0).then(|| format!("{:0digits$X}", cipher.mi));
 }
 
 /// A proprietary header names no radio of its own; its packet's first header did.
@@ -2072,9 +2182,23 @@ pub(crate) fn dmr_form() -> Vec<SettingField> {
             .title("TDMA time slots to decode"),
         SettingField::new("ignore_crc", "Skip CRC", Control::Toggle).title("Ignore data CRC"),
         keys_field(
-            "ARC4 or AES key per key ID. Basic Privacy needs no key.",
+            "ARC4, DES or AES key per key ID. Basic Privacy needs no key.",
             u16::from(u8::MAX),
-            "10, 32 or 64 hex digits",
+            "10, 16, 32 or 64 hex digits",
+        ),
+        SettingField::new("scrambler", "Scrambler", Control::choice::<DmrScrambler>())
+            .title("A cipher the radios use without naming it. Applied to every call.")
+            .quiet(DmrScrambler::Off),
+        SettingField::new(
+            "scrambler_key",
+            "Scrambler key",
+            Control::bounded_text("Key", MAX_VOICE_KEY_DIGITS, true),
+        )
+        .when(
+            "scrambler",
+            DmrScrambler::all()
+                .iter()
+                .filter(|scrambler| **scrambler != DmrScrambler::Off),
         ),
     ])
 }

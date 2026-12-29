@@ -1,9 +1,12 @@
 //! Encrypted packets: the header that names the cipher, and undoing it.
 
 use super::{Content, Packet, SAP_IP_PACKET_DATA, SAP_UDP_IP_COMPRESSED, Shape};
-use crate::dmr::privacy::{BASIC_KEYS, CipherKey, MOTOROLA, basic_key, basic_name};
+use crate::dmr::privacy::{
+    BASIC_KEYS, CipherKey, HYTERA, MOTOROLA, basic_key, basic_name, hytera_enhanced,
+};
 
-const HYTERA: u8 = 0x68;
+const HYTERA_BASIC: u8 = 1;
+const HYTERA_ENHANCED: u8 = 2;
 const VERTEX: u8 = 0x77;
 const ENCRYPTED: u8 = 1;
 const ALGORITHM_BASIC: u8 = 0;
@@ -14,7 +17,7 @@ pub(crate) struct PacketCipher {
     pub(crate) vendor: u8,
     pub(crate) algorithm: u8,
     pub(crate) key_id: u8,
-    pub(crate) mi: u32,
+    pub(crate) mi: u64,
 }
 
 impl PacketCipher {
@@ -23,12 +26,14 @@ impl PacketCipher {
             MOTOROLA if octets[2] & 0xF == ENCRYPTED => (
                 octets[2] >> 4 & 0b111,
                 octets[3],
-                u32::from_be_bytes([octets[6], octets[7], octets[8], octets[9]]),
+                u32::from_be_bytes([octets[6], octets[7], octets[8], octets[9]]).into(),
             ),
             HYTERA => (
                 octets[2],
                 octets[3],
-                u32::from_be_bytes([octets[4], octets[5], octets[6], octets[7]]),
+                u64::from_be_bytes([
+                    0, 0, 0, octets[4], octets[5], octets[6], octets[7], octets[8],
+                ]),
             ),
             VERTEX => (octets[2], 0, 0),
             _ => return None,
@@ -48,7 +53,7 @@ impl PacketCipher {
         octets[1] = self.vendor;
         octets[2] = self.algorithm << 4 | ENCRYPTED;
         octets[3] = self.key_id;
-        octets[6..].copy_from_slice(&self.mi.to_be_bytes());
+        octets[6..].copy_from_slice(&(self.mi as u32).to_be_bytes());
         octets
     }
 }
@@ -63,9 +68,15 @@ pub(crate) fn basic(octets: &mut [u8], key: u16) {
 impl Packet {
     /// Takes the cipher off, where one of `keys` or a Basic key fits.
     pub(crate) fn decipher(&mut self, keys: &[(u8, CipherKey)]) {
-        let Some(cipher) = self.cipher.filter(|cipher| cipher.vendor == MOTOROLA) else {
+        let Some(cipher) = self.cipher else {
             return;
         };
+        if cipher.vendor == HYTERA {
+            self.undo_hytera(cipher, keys);
+        }
+        if cipher.vendor != MOTOROLA {
+            return;
+        }
         let clear = self.clear_octets();
         if cipher.algorithm == ALGORITHM_BASIC {
             self.find_basic(clear);
@@ -75,8 +86,27 @@ impl Packet {
             .iter()
             .find(|(id, key)| *id == cipher.key_id && key.algorithm() == cipher.algorithm);
         if let (Some((_, key)), Some(octets)) = (key, self.data.get_mut(clear..)) {
-            key.undo(cipher.mi, octets);
+            key.undo(cipher.mi as u32, octets);
             self.undone = Some(key.name().to_owned());
+        }
+    }
+
+    fn undo_hytera(&mut self, cipher: PacketCipher, keys: &[(u8, CipherKey)]) {
+        let Some((_, key)) = keys.iter().find(|(id, _)| *id == cipher.key_id) else {
+            return;
+        };
+        match (cipher.algorithm, key.raw().try_into()) {
+            (HYTERA_BASIC, _) => {
+                for (octet, mask) in self.data.iter_mut().zip(key.raw().iter().cycle()) {
+                    *octet ^= mask;
+                }
+                self.undone = Some("Hytera Basic".to_owned());
+            }
+            (HYTERA_ENHANCED, Ok(key)) => {
+                hytera_enhanced(key, cipher.mi, &mut self.data);
+                self.undone = Some("Hytera Enhanced".to_owned());
+            }
+            _ => {}
         }
     }
 

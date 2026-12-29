@@ -1,5 +1,7 @@
 //! A DMR voice call from an audio wire: link control headers, AMBE+2 superframes, a terminator.
 
+use std::sync::Arc;
+
 use sdrmm_codec::voice::encode::{HalfRateEncoder, HalfRateInfo};
 use sdrmm_decoder::{
     AUDIO_RATE,
@@ -26,7 +28,7 @@ use crate::dmr::{
         Activity, BURSTS_PER_SUPERFRAME, Call, Embedded, FRAMES_PER_BURST, MAX_ALIAS,
         alias_link_controls, data_burst, pi_header, socket, terminator, voice_burst, voice_header,
     },
-    privacy::{CipherKey, Encipher, SILENCE},
+    privacy::{CipherKey, Encipher, MOTOROLA, SILENCE},
 };
 
 const TYPE_ID: &str = "dmr";
@@ -69,14 +71,21 @@ impl DmrEncoderSettings {
         let call = Call {
             color_code: self.station.color_code,
             group,
-            encrypted: !matches!(secret, Secret::None),
+            encrypted: match &secret {
+                Secret::None => false,
+                Secret::Basic(_) | Secret::Keyed(..) => true,
+                Secret::Scrambled(scrambler) => scrambler.vendor().is_some(),
+            },
             destination,
             source: self.station.my_id,
         };
-        let lc = if call.encrypted {
-            call.motorola_link_control()
-        } else {
-            call.link_control()
+        let lc = match &secret {
+            Secret::None => call.link_control(),
+            Secret::Basic(_) | Secret::Keyed(..) => call.vendor_link_control(MOTOROLA),
+            Secret::Scrambled(scrambler) => scrambler.vendor().map_or_else(
+                || call.link_control(),
+                |vendor| call.vendor_link_control(vendor),
+            ),
         };
         let mut embedded = vec![Embedded::new(&lc)];
         let alias = self.alias.trim();
@@ -171,6 +180,10 @@ impl Voice {
         self.cipher = match secret {
             Secret::None => Encipher::Clear,
             Secret::Basic(key) => Encipher::Basic(*key),
+            Secret::Scrambled(scrambler) => Encipher::Scrambled {
+                scrambler: Arc::clone(scrambler),
+                position: 0,
+            },
             Secret::Keyed(key_id, key) => {
                 let mi = self.indicators.draw();
                 let header = pi_header(call, key.air_algorithm(), *key_id, mi);
@@ -187,11 +200,13 @@ impl Voice {
             let frame = self.frames.pop().unwrap_or(SILENCE);
             self.cipher.frame(frame)
         });
+        let mut coded = socket(&frames);
+        self.cipher.socket(&mut coded);
         let embedded = &self.talk.embedded[self.superframe % self.talk.embedded.len()];
         let burst = voice_burst(
             self.talk.call.color_code,
             embedded.signalling(index),
-            &socket(&frames),
+            &coded,
         );
         let next = (index + 1) % BURSTS_PER_SUPERFRAME;
         self.superframe += usize::from(next == 0);

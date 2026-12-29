@@ -4,7 +4,7 @@ use sdrmm_modem::synth::{AUDIO_HZ, Render, Signal};
 
 use sdrmm_modem::synth::{bits, dibits, filler};
 mod private;
-pub use private::{Privacy, private_transmission};
+pub use private::{Privacy, VendorCipher, private_transmission};
 
 pub use crate::dmr::air::Call;
 use crate::dmr::air::{

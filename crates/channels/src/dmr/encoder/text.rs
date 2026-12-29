@@ -150,7 +150,7 @@ fn octet_bits(octets: &[u8]) -> Vec<bool> {
 /// Hides a packet and says how; its padding and checksum stay in the clear.
 fn encipher(packet: &mut [u8], secret: &Secret, mi: u32) -> Option<PacketCipher> {
     let (algorithm, key_id, mi) = match secret {
-        Secret::None => return None,
+        Secret::None | Secret::Scrambled(_) => return None,
         Secret::Basic(key) => {
             basic(packet, *key);
             (0, 0, 0)
@@ -164,7 +164,7 @@ fn encipher(packet: &mut [u8], secret: &Secret, mi: u32) -> Option<PacketCipher>
         vendor: MOTOROLA,
         algorithm,
         key_id,
-        mi,
+        mi: mi.into(),
     })
 }
 

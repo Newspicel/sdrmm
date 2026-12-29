@@ -1952,6 +1952,51 @@ fn keyed_calls_decipher_every_superframe() {
 }
 
 #[test]
+fn hytera_and_kirisun_calls_decipher_every_superframe() {
+    for (cipher, key, name, key_id) in [
+        (
+            tx::VendorCipher::HyteraEnhanced,
+            ARC4_KEY,
+            "Hytera Enhanced",
+            Some(4),
+        ),
+        (
+            tx::VendorCipher::KirisunAdvanced,
+            AES_256_KEY,
+            "Kirisun Advanced",
+            None,
+        ),
+        (
+            tx::VendorCipher::KirisunUniversal,
+            AES_256_KEY,
+            "Kirisun Universal",
+            None,
+        ),
+    ] {
+        let iq = tx::private_transmission(
+            &tx::Call::default(),
+            &tx::Privacy::Vendor {
+                cipher,
+                key_id: 4,
+                key: key.to_owned(),
+                mi: 0x5A_8BAD_F00D,
+            },
+            &spoken_frames(),
+            INPUT_RATE_HZ,
+        );
+        let channel = keyed_channel(key_four(key)).expect("dmr channel");
+        let (frames, audio) = decode_audio_with(channel, &iq);
+        assert!(
+            frames
+                .iter()
+                .any(|frame| frame.cipher.as_deref() == Some(name) && frame.key_id == key_id),
+            "{name} was never reported: {frames:?}"
+        );
+        assert_sounds_clear(&audio[2 * audio.len() / 3..]);
+    }
+}
+
+#[test]
 fn a_call_joined_without_its_pi_header_starts_from_late_entry() {
     let frames: Vec<_> = spoken_frames().repeat(2);
     for (key, name) in [(ARC4_KEY, "ARC4"), (AES_256_KEY, "AES-256")] {

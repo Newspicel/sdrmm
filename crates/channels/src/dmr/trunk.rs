@@ -1,7 +1,7 @@
 use sdrmm_wire::{ChannelParams, DvFrame, TrunkKind, TrunkScheme, TrunkSpec};
 
-use super::cipher_keys;
 use super::{DmrParams, DmrSlots};
+use super::{cipher_keys, scrambler};
 use sdrmm_decoder::{ChannelError, TrunkGrant, Trunking};
 
 /// A trunking protocol DMR signalling announces.
@@ -79,6 +79,7 @@ pub(super) fn follow(
 ) -> Result<ChannelParams, ChannelError> {
     let params: DmrParams = calls.parse().map_err(ChannelError::InvalidSettings)?;
     cipher_keys(&params.keys)?;
+    scrambler(&params)?;
     let slots = match slot {
         Some(1) => DmrSlots::One,
         Some(2) => DmrSlots::Two,

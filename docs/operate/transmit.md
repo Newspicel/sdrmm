@@ -38,7 +38,7 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 - **Voice (NFM / WFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. **Send** mode: **Push to talk** (`Space`), **Voice activity**, or **Continuous**. **In** picks the microphone. Mic opens only while wired to an armed transmitter. WFM is mono. Voice encoders run [Audio FX](channels.md#audio-fx) plus a modulation limiter. Wire another channel's `audio` for a squelch-keyed relay, or see [Voice chat](voice-chat.md).
 - **DMR voice:** as Voice, with **DMR** as the encoder. Set **My ID** first: nothing is sent without one.
   - **Mode:** **Simplex**, **Dual slot** (direct, two calls on one frequency) or **Repeater** (a continuous two-slot downlink, heard by radios on a repeater channel). It cannot talk through someone else's repeater.
-  - **Privacy:** **Basic** (key 1 to 255, as in the radio) or **Enhanced** (ARC4, AES-128, AES-256 by key length). Not allowed on amateur bands.
+  - **Privacy:** **Basic** (key 1 to 255, as in the radio) **Enhanced** (ARC4, DES, AES-128, AES-256 by key length) or **Other brand** (Anytone, Baofeng, Connect Systems, Hytera Basic, Kenwood, Retevis, TYT). Not allowed on amateur bands.
 - **DMR data:** sends a text, call alert or radio check. Set **Format** to the text service the other radio uses: **Motorola**, **Hytera** or **DMR standard**. **Privacy** encrypts texts, not alerts and checks.
 - **Sound file:** `Audio file audio → Encoder → Transmitter → Device`. Arm, then press **Play**. Raise **Timeout** for files longer than 3 minutes.
 - **Waveform:** single tone, two tones, linear sweep, or band noise with ramped edges. Use **Play**/**Stop**. To transmit an IQ file, wire a Recording Device to Transmitter.

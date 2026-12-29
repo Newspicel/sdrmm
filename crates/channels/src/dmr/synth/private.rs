@@ -1,9 +1,10 @@
 use num_complex::Complex;
 
-use super::{Call, DT_PI_HEADER, Keyed, data_burst, superframe, terminator, voice_header};
+use super::{Call, DT_PI_HEADER, Keyed, bits, data_burst, superframe, terminator, voice_header};
 use crate::dmr::{
-    air::{FRAMES_PER_BURST, pi_header, socket},
-    privacy::{CipherKey, Encipher, FRAME_BYTES},
+    PI_HEADER_MASK,
+    air::{FRAMES_PER_BURST, pi_header, socket, with_crc},
+    privacy::{CipherKey, CipherNotice, Encipher, FRAME_BYTES, HYTERA, MOTOROLA},
 };
 
 const FRAMES_PER_SUPERFRAME: usize = 18;
@@ -19,6 +20,60 @@ pub enum Privacy {
         mi: u32,
         pi_header: bool,
     },
+    Vendor {
+        cipher: VendorCipher,
+        key_id: u8,
+        key: String,
+        mi: u64,
+    },
+}
+
+/// The enhanced ciphers makers signal in their own way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VendorCipher {
+    HyteraEnhanced,
+    KirisunAdvanced,
+    KirisunUniversal,
+}
+
+impl VendorCipher {
+    fn notice(self, call: &Call, key_id: u8, mi: u64) -> CipherNotice {
+        match self {
+            Self::HyteraEnhanced => CipherNotice {
+                vendor: HYTERA,
+                algorithm: 2,
+                key_id,
+                mi,
+            },
+            Self::KirisunAdvanced => CipherNotice::kirisun(0x36, call.destination, mi as u32),
+            Self::KirisunUniversal => CipherNotice::kirisun(0x37, call.destination, mi as u32),
+        }
+    }
+}
+
+/// The PI header `notice` is read from.
+fn vendor_header(call: &Call, notice: &CipherNotice) -> Vec<bool> {
+    let CipherNotice {
+        vendor,
+        algorithm,
+        key_id,
+        mi,
+    } = *notice;
+    let [.., a, b, c, d, e] = mi.to_be_bytes();
+    let [_, to @ ..] = call.destination.to_be_bytes();
+    let octets = if vendor == HYTERA {
+        let body = [algorithm, vendor, key_id, a, b, c, d, e, 0];
+        let sum = body.iter().fold(0u8, |sum, octet| sum.wrapping_sub(*octet));
+        [algorithm, vendor, key_id, a, b, c, d, e, 0, sum]
+    } else {
+        const PRIVATE: u8 = 0x40;
+        [algorithm, vendor, PRIVATE, b, c, d, e, to[0], to[1], to[2]]
+    };
+    let head = octets
+        .iter()
+        .flat_map(|octet| bits(u64::from(*octet), 8))
+        .collect();
+    with_crc(head, PI_HEADER_MASK)
 }
 
 /// An encrypted voice call of whole superframes. `frames` are natural-order AMBE+2 frames, 18 per
@@ -34,7 +89,11 @@ pub fn private_transmission(
         encrypted: true,
         ..*call
     };
-    let lc = call.motorola_link_control();
+    let maker = match privacy {
+        Privacy::Vendor { cipher, .. } => cipher.notice(&call, 0, 0).vendor,
+        _ => MOTOROLA,
+    };
+    let lc = call.vendor_link_control(maker);
     let mut tx = Keyed::default();
     tx.burst(&voice_header(call.color_code, &lc));
     let mut cipher = match privacy {
@@ -51,6 +110,18 @@ pub fn private_transmission(
                 tx.burst(&data_burst(call.color_code, DT_PI_HEADER, &header));
             }
             Encipher::keyed(key, *mi)
+        }
+        Privacy::Vendor {
+            cipher,
+            key_id,
+            key,
+            mi,
+        } => {
+            let notice = cipher.notice(&call, *key_id, *mi);
+            let header = vendor_header(&call, &notice);
+            tx.burst(&data_burst(call.color_code, DT_PI_HEADER, &header));
+            Encipher::noticed(&notice, &[(*key_id, cipher_key(key))])
+                .unwrap_or_else(|| panic!("{key:?} does not fit {cipher:?}"))
         }
     };
     let enciphered: Vec<_> = frames.iter().map(|frame| cipher.frame(*frame)).collect();
