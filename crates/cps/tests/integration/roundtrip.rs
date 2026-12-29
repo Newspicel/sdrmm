@@ -107,6 +107,20 @@ fn sample() -> Codeplug {
     codeplug
 }
 
+fn sample_led_by_all_call() -> Codeplug {
+    let mut codeplug = sample();
+    codeplug.contacts.insert(
+        0,
+        Contact {
+            name: "All Call".to_owned(),
+            kind: ContactKind::All,
+            number: sdrmm_wire::cps::ALL_CALL_NUMBER,
+            ring: false,
+        },
+    );
+    codeplug
+}
+
 fn round_trip(model: &dyn RadioModel, source: &Codeplug) -> Codeplug {
     let mut image = model.blank_image();
     let report = model.encode(source, &mut image).expect("encode");
@@ -130,7 +144,7 @@ fn round_trip(model: &dyn RadioModel, source: &Codeplug) -> Codeplug {
 #[test]
 fn every_model_reproduces_what_it_was_given() {
     for model in models().iter() {
-        let source = sample();
+        let source = sample_led_by_all_call();
         let decoded = round_trip(model, &source);
         let id = model.descriptor().id;
         assert_eq!(decoded.contacts, source.contacts, "contacts on {id}");
@@ -188,7 +202,9 @@ fn a_codeplug_moves_between_two_different_radios() {
     let radtel = models().get("radtel-rt4d").expect("RT4D");
 
     let mut image = anytone.blank_image();
-    anytone.encode(&sample(), &mut image).expect("encode");
+    anytone
+        .encode(&sample_led_by_all_call(), &mut image)
+        .expect("encode");
     let read_back = anytone.decode(&image).expect("decode");
 
     let mut target = radtel.blank_image();

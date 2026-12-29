@@ -109,10 +109,17 @@ mod tests {
 
     #[test]
     fn an_unknown_serial_port_is_offered_last_and_claims_no_model() {
-        let port = identify(&usb(0x1a86, 0x7523, Some("USB Serial")), models())
-            .expect("still a serial port");
+        let port =
+            identify(&usb(0x10c4, 0xea60, Some("CP2102")), models()).expect("still a serial port");
         assert_eq!(port.match_kind, PortMatch::Possible);
         assert!(port.candidate_models.is_empty());
+    }
+
+    #[test]
+    fn the_cable_of_an_rt4d_offers_the_rt4d() {
+        let port = identify(&usb(0x1a86, 0x7523, Some("USB Serial")), models()).expect("a port");
+        assert_eq!(port.match_kind, PortMatch::Probable);
+        assert_eq!(port.candidate_models, ["radtel-rt4d"]);
     }
 
     #[test]

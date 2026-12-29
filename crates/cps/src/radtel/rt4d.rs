@@ -1,13 +1,17 @@
+use std::collections::{HashMap, HashSet};
+
 use sdrmm_wire::cps::{
-    ChannelKind, ChannelMode, Codeplug, CodeplugMeta, ConversionReport, FrequencyRange, Power,
-    RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor,
+    ALL_CALL_NUMBER, Channel, ChannelKind, ChannelMode, Codeplug, CodeplugMeta, Contact,
+    ContactKind, ConversionIssue, ConversionReport, FrequencyRange, IssueScope, IssueSeverity,
+    Power, RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor, UsbMatch,
 };
 
 use super::{
     channel::{self, Decoded, Links, Targets},
-    layout::{CHANNELS, CONTACTS, GROUP_LISTS, REGIONS, SETTINGS, ZONES},
+    layout::{self, CHANNELS, CONTACTS, GROUP_LISTS, SETTINGS, Table, ZONES},
     protocol::Rt4DSession,
-    records::{self, GROUP_LIST_MEMBERS, GROUP_LIST_NAME_LEN, Listing, NAME_LEN, ZONE_MEMBERS},
+    records::{self, GROUP_LIST_MEMBERS, Listing, NAME_LEN, ZONE_MEMBERS},
+    segments::SEGMENTS,
 };
 use crate::{
     CpsError, Image, RadioModel, RadioSession, Region, SerialLink,
@@ -17,6 +21,11 @@ use crate::{
 
 pub const MODEL_ID: &str = "radtel-rt4d";
 const RADIO_ID_NAME: &str = "Radio ID";
+/// The CH340 in the programming cable, which many other cables share.
+const CABLE: UsbMatch = UsbMatch {
+    vid: 0x1a86,
+    pid: 0x7523,
+};
 
 pub struct Rt4D;
 
@@ -34,7 +43,7 @@ pub fn limits() -> RadioLimits {
         radio_ids: 1,
         channel_name_len: channel::NAME_LEN as u32,
         contact_name_len: NAME_LEN as u32,
-        group_list_name_len: GROUP_LIST_NAME_LEN as u32,
+        group_list_name_len: NAME_LEN as u32,
         zone_name_len: NAME_LEN as u32,
         scan_list_name_len: 0,
         radio_id_name_len: NAME_LEN as u32,
@@ -63,7 +72,7 @@ impl RadioModel for Rt4D {
             manufacturer: "Radtel".to_owned(),
             model: "RT-4D".to_owned(),
             family: MODEL_ID.to_owned(),
-            usb: Vec::new(),
+            usb: vec![CABLE],
             needs_explicit_selection: true,
             transfer_bytes: self.transfer_bytes(),
             limits: limits(),
@@ -71,7 +80,7 @@ impl RadioModel for Rt4D {
     }
 
     fn regions(&self) -> &'static [Region] {
-        &REGIONS
+        &SEGMENTS
     }
 
     fn erased_byte(&self) -> u8 {
@@ -101,24 +110,251 @@ impl RadioModel for Rt4D {
     }
 
     fn encode(&self, codeplug: &Codeplug, image: &mut Image) -> Result<ConversionReport, CpsError> {
-        let (fitted, report) = fit(codeplug, MODEL_ID, &limits());
+        let (complete, mut issues) = with_all_call_first(codeplug);
+        let (fitted, mut report) = fit(&complete, MODEL_ID, &limits());
+        report.before = codeplug.counts();
+        issues.extend(channels_without_contact(&fitted));
+        report.issues.extend(issues);
+
         let catalog = Catalog::of(&fitted);
         let default_id = default_radio_number(&fitted);
+        let held = Held::of(image)?;
         write_radio_id(image, default_id)?;
-        CONTACTS.fill(image, &fitted.contacts, records::put_contact)?;
+        CONTACTS.fill(
+            image,
+            &fitted.contacts,
+            |_, record, contact| {
+                let mut contact = contact.clone();
+                respell(&held.stored.contacts, &mut contact.name);
+                records::put_contact(record, &contact);
+            },
+            layout::vacate,
+        )?;
         let group_lists = listings(&fitted.group_lists, &catalog.contacts, |list| {
             (&list.name, &list.contacts)
         });
-        GROUP_LISTS.fill(image, &group_lists, records::put_group_list)?;
-        CHANNELS.fill(image, &fitted.channels, |record, item| {
-            let targets = targets(item, &catalog, &fitted, default_id);
-            channel::encode(record, item, &targets);
-        })?;
+        GROUP_LISTS.fill(
+            image,
+            &group_lists,
+            |_, record, list| {
+                let mut list = list.clone();
+                respell(&held.stored.group_lists, &mut list.name);
+                records::put_group_list(record, &list);
+            },
+            records::vacate_group_list,
+        )?;
+        let origins = held.origins(&fitted.channels);
+        CHANNELS.fill(
+            image,
+            &fitted.channels,
+            |index, record, item| {
+                let origin = origins.get(index).copied().flatten();
+                let source = origin.and_then(|slot| held.record(slot));
+                record.copy_from_slice(source.unwrap_or(&channel::FRESH));
+                let targets = targets(item, &catalog, &fitted, default_id);
+                let mut item = item.clone();
+                respell(&held.stored.channels, &mut item.name);
+                channel::encode(record, &item, &targets);
+            },
+            layout::vacate,
+        )?;
         let zones = listings(&fitted.zones, &catalog.channels, |zone| {
             (&zone.name, &zone.channels_a)
         });
-        ZONES.fill(image, &zones, records::put_zone)?;
+        ZONES.fill(
+            image,
+            &zones,
+            |index, record, zone| {
+                let selected = held.selected(index, zone, &origins);
+                let mut zone = zone.clone();
+                respell(&held.stored.zones, &mut zone.name);
+                records::put_zone(record, &zone, selected);
+            },
+            records::vacate_zone,
+        )?;
         Ok(report)
+    }
+}
+
+/// The firmware takes its first contact for the All Call, whatever it holds.
+fn with_all_call_first(codeplug: &Codeplug) -> (Codeplug, Vec<ConversionIssue>) {
+    let mut out = codeplug.clone();
+    let at = out
+        .contacts
+        .iter()
+        .position(|contact| contact.kind == ContactKind::All);
+    if let Some(at) = at {
+        let all_call = out.contacts.remove(at);
+        out.contacts.insert(0, all_call);
+        return (out, Vec::new());
+    }
+    let mut names = UniqueNames::default();
+    for contact in &out.contacts {
+        names.claim(&contact.name, "Contact", NAME_LEN);
+    }
+    let name = names.claim("All Call", "All Call", NAME_LEN);
+    let issue = ConversionIssue::new(
+        IssueSeverity::Note,
+        IssueScope::Contact,
+        "added, because this radio always has one",
+    )
+    .item(name.clone());
+    out.contacts.insert(
+        0,
+        Contact {
+            name,
+            kind: ContactKind::All,
+            number: ALL_CALL_NUMBER,
+            ring: false,
+        },
+    );
+    (out, vec![issue])
+}
+
+fn channels_without_contact(codeplug: &Codeplug) -> impl Iterator<Item = ConversionIssue> {
+    codeplug
+        .channels
+        .iter()
+        .filter(|channel| matches!(&channel.mode, ChannelMode::Dmr(dmr) if dmr.contact.is_none()))
+        .map(|channel| {
+            ConversionIssue::new(
+                IssueSeverity::Adjusted,
+                IssueScope::Channel,
+                "has no contact, so it calls All Call",
+            )
+            .item(channel.name.clone())
+            .field("contact")
+        })
+}
+
+/// What the radio held before a write, so entries that move take their unmodelled settings along.
+struct Held {
+    channels: Vec<u8>,
+    slots: HashMap<String, usize>,
+    names: SlotNames,
+    zones: Vec<(String, [u16; 2])>,
+    stored: StoredNames,
+}
+
+/// Names as the radio spells them, where telling entries apart took another one.
+struct StoredNames {
+    contacts: HashMap<String, String>,
+    group_lists: HashMap<String, String>,
+    channels: HashMap<String, String>,
+    zones: HashMap<String, String>,
+}
+
+fn stored_names(
+    table: Table,
+    name_at: usize,
+    image: &Image,
+    names: &SlotNames,
+) -> HashMap<String, String> {
+    table
+        .records(image)
+        .filter_map(|(slot, record)| {
+            let name = names.name(slot)?;
+            let stored = layout::text(record, name_at, NAME_LEN);
+            (stored != name).then_some((name, stored))
+        })
+        .collect()
+}
+
+fn respell(names: &HashMap<String, String>, name: &mut String) {
+    if let Some(stored) = names.get(name) {
+        name.clone_from(stored);
+    }
+}
+
+impl Held {
+    fn of(image: &mut Image) -> Result<Self, CpsError> {
+        let mut codeplug = Codeplug::empty();
+        let contacts = read_contacts(image, &mut codeplug);
+        let group_lists = read_group_lists(image, &contacts, &mut codeplug);
+        let links = Links {
+            contacts: &contacts,
+            group_lists: &group_lists,
+        };
+        let names = read_channels(image, &links, &mut codeplug);
+        let zone_names = read_zones(image, &names, &mut codeplug);
+        let stored = StoredNames {
+            contacts: stored_names(CONTACTS, records::CONTACT_NAME_AT, image, &contacts),
+            group_lists: stored_names(
+                GROUP_LISTS,
+                records::GROUP_LIST_NAME_AT,
+                image,
+                &group_lists,
+            ),
+            channels: stored_names(CHANNELS, channel::NAME_AT, image, &names),
+            zones: stored_names(ZONES, records::ZONE_NAME_AT, image, &zone_names),
+        };
+        let slots = (0..CHANNELS.count as usize)
+            .filter_map(|slot| Some((names.name(slot)?, slot)))
+            .collect();
+        let zones = ZONES
+            .records(image)
+            .filter_map(|(slot, record)| {
+                Some((zone_names.name(slot)?, records::zone_selected(record)))
+            })
+            .collect();
+        Ok(Self {
+            channels: CHANNELS.whole_mut(image)?.to_vec(),
+            slots,
+            names,
+            zones,
+            stored,
+        })
+    }
+
+    /// The slot each channel was read from. Settings such as an encryption key never pass to a
+    /// channel that only took over the slot.
+    fn origins(&self, channels: &[Channel]) -> Vec<Option<usize>> {
+        let wanted: HashSet<&str> = channels.iter().map(|item| item.name.as_str()).collect();
+        channels
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let slot = self
+                    .slots
+                    .get(&item.name)
+                    .copied()
+                    .or_else(|| self.renamed(index, item, &wanted))?;
+                let analogue = item.mode.kind() == ChannelKind::Fm;
+                (channel::is_analogue(self.record(slot)?) == analogue).then_some(slot)
+            })
+            .collect()
+    }
+
+    fn renamed(&self, index: usize, item: &Channel, wanted: &HashSet<&str>) -> Option<usize> {
+        let held = self.names.name(index)?;
+        let same_frequency = channel::rx_hz(self.record(index)?) == item.rx_hz;
+        (same_frequency && !wanted.contains(held.as_str())).then_some(index)
+    }
+
+    fn record(&self, slot: usize) -> Option<&[u8]> {
+        let stride = CHANNELS.stride as usize;
+        self.channels.get(slot * stride..(slot + 1) * stride)
+    }
+
+    fn selected(&self, index: usize, zone: &Listing, origins: &[Option<usize>]) -> [u16; 2] {
+        let first = zone.members.first().copied().unwrap_or(0);
+        let held = self
+            .zones
+            .iter()
+            .find(|(name, _)| *name == zone.name)
+            .or_else(|| self.zones.get(index));
+        let Some((_, sides)) = held else {
+            return [first; 2];
+        };
+        sides.map(|old| {
+            zone.members
+                .iter()
+                .copied()
+                .find(|member| {
+                    origins.get(usize::from(*member)).copied().flatten() == Some(usize::from(old))
+                })
+                .unwrap_or(first)
+        })
     }
 }
 
@@ -151,10 +387,10 @@ fn read_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codeplug
     let mut names = UniqueNames::default();
     let mut slots = SlotNames::default();
     for (slot, record) in GROUP_LISTS.records(image) {
-        let Some(listing) = records::group_list(record) else {
+        let Some(listing) = records::group_list(slot, record) else {
             continue;
         };
-        let name = names.claim(&listing.name, "Group list", GROUP_LIST_NAME_LEN);
+        let name = names.claim(&listing.name, "Group list", NAME_LEN);
         slots.remember(slot, &name);
         codeplug.group_lists.push(sdrmm_wire::cps::GroupList {
             name,
@@ -200,18 +436,22 @@ fn own_radio_id(codeplug: &mut Codeplug, number: u32) -> Option<String> {
     Some(name)
 }
 
-fn read_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) {
+fn read_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
-    for (_, record) in ZONES.records(image) {
-        let Some(listing) = records::zone(record) else {
+    let mut slots = SlotNames::default();
+    for (slot, record) in ZONES.records(image) {
+        let Some(listing) = records::zone(slot, record) else {
             continue;
         };
+        let name = names.claim(&listing.name, "Zone", NAME_LEN);
+        slots.remember(slot, &name);
         codeplug.zones.push(sdrmm_wire::cps::Zone {
-            name: names.claim(&listing.name, "Zone", NAME_LEN),
+            name,
             channels_a: resolve(&listing.members, channels),
             channels_b: Vec::new(),
         });
     }
+    slots
 }
 
 fn resolve(members: &[u16], slots: &SlotNames) -> Vec<String> {
@@ -263,7 +503,7 @@ fn listings<T>(
 }
 
 fn targets(
-    item: &sdrmm_wire::cps::Channel,
+    item: &Channel,
     catalog: &Catalog,
     codeplug: &Codeplug,
     default_id: Option<u32>,
@@ -297,9 +537,7 @@ fn targets(
 
 #[cfg(test)]
 mod tests {
-    use sdrmm_wire::cps::{
-        Channel, Contact, ContactKind, DmrChannel, FmChannel, GroupList, TimeSlot, Zone,
-    };
+    use sdrmm_wire::cps::{DmrChannel, FmChannel, GroupList, TimeSlot, Zone};
 
     use super::*;
 
@@ -309,6 +547,13 @@ mod tests {
             kind: ContactKind::Group,
             number,
             ring: false,
+        }
+    }
+
+    fn all_call() -> Contact {
+        Contact {
+            kind: ContactKind::All,
+            ..contact("All Call", ALL_CALL_NUMBER)
         }
     }
 
@@ -338,7 +583,7 @@ mod tests {
             name: "Me".to_owned(),
             number: 2_628_001,
         }];
-        codeplug.contacts = vec![contact("TG1", 1), contact("TG2", 2)];
+        codeplug.contacts = vec![all_call(), contact("TG1", 1), contact("TG2", 2)];
         codeplug.group_lists = vec![GroupList {
             name: "Local".to_owned(),
             contacts: vec!["TG2".to_owned(), "TG1".to_owned()],
@@ -349,6 +594,7 @@ mod tests {
                 name: "Two".to_owned(),
                 rx_hz: 145_500_000,
                 tx_hz: 145_500_000,
+                power: Power::High,
                 mode: ChannelMode::Fm(FmChannel::default()),
                 ..Channel::default()
             },
@@ -444,9 +690,9 @@ mod tests {
         let mut image = model.blank_image();
         model.encode(&sample(), &mut image).expect("encode");
         let contacts = CONTACTS.whole_mut(&mut image).expect("contacts");
-        contacts[..0x15].fill(0xff);
+        contacts[0x15..0x2a].fill(0xff);
         let decoded = model.decode(&image).expect("decode");
-        assert_eq!(decoded.contacts, vec![contact("TG2", 2)]);
+        assert_eq!(decoded.contacts, vec![all_call(), contact("TG2", 2)]);
         let ChannelMode::Dmr(first) = &decoded.channels[0].mode else {
             panic!("the first channel is DMR");
         };
@@ -465,13 +711,139 @@ mod tests {
         assert!(super::super::layout::is_vacant(
             CHANNELS.record(&image, 1).expect("slot")
         ));
-        assert!(super::super::layout::is_vacant(
-            ZONES.record(&image, 0).expect("slot")
-        ));
+        let zone = ZONES.record(&image, 0).expect("slot");
+        assert_eq!(&zone[4..12], b"Zone-001");
+        assert!(model.decode(&image).expect("decode").zones.is_empty());
     }
 
     #[test]
-    fn a_control_byte_name_is_no_channel() {
+    fn a_missing_all_call_is_added_and_a_late_one_moves_to_the_front() {
+        let model = Rt4D;
+        let mut source = sample();
+        source.contacts.rotate_left(1);
+        let mut image = model.blank_image();
+        let report = model.encode(&source, &mut image).expect("encode");
+        assert!(report.is_clean(), "{:?}", report.issues);
+        let decoded = model.decode(&image).expect("decode");
+        assert_eq!(decoded.contacts, sample().contacts);
+        assert_eq!(decoded.channels[0].mode, sample_read().channels[0].mode);
+
+        source.contacts.pop();
+        let report = model.encode(&source, &mut image).expect("encode");
+        assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+        let decoded = model.decode(&image).expect("decode");
+        assert_eq!(decoded.contacts, sample().contacts);
+    }
+
+    #[test]
+    fn a_dmr_channel_without_a_contact_is_reported_as_all_call() {
+        let model = Rt4D;
+        let mut source = sample();
+        let ChannelMode::Dmr(first) = &mut source.channels[0].mode else {
+            panic!("the first channel is DMR");
+        };
+        first.contact = None;
+        let mut image = model.blank_image();
+        let report = model.encode(&source, &mut image).expect("encode");
+        assert_eq!(report.issues[0].item.as_deref(), Some("One"));
+        let decoded = model.decode(&image).expect("decode");
+        let ChannelMode::Dmr(first) = &decoded.channels[0].mode else {
+            panic!("the first channel is DMR");
+        };
+        assert_eq!(first.contact.as_deref(), Some("All Call"));
+    }
+
+    fn sample_read() -> Codeplug {
+        let model = Rt4D;
+        let mut image = model.blank_image();
+        model.encode(&sample(), &mut image).expect("encode");
+        model.decode(&image).expect("decode")
+    }
+
+    const KEY_AT: usize = 0x14;
+
+    fn keyed_image() -> Image {
+        let mut image = Rt4D.blank_image();
+        Rt4D.encode(&sample(), &mut image).expect("encode");
+        CHANNELS.whole_mut(&mut image).expect("channels")[KEY_AT] = 7;
+        image
+    }
+
+    fn keys(image: &Image) -> Vec<u8> {
+        CHANNELS
+            .records(image)
+            .take(3)
+            .map(|(_, record)| record[KEY_AT])
+            .collect()
+    }
+
+    #[test]
+    fn an_encryption_key_follows_its_channel_and_reaches_no_other() {
+        let model = Rt4D;
+        let mut image = keyed_image();
+        let mut moved = model.decode(&image).expect("decode");
+        moved.channels.swap(0, 1);
+        model.encode(&moved, &mut image).expect("encode");
+        assert_eq!(keys(&image), [0, 7, 0xff]);
+
+        let mut image = keyed_image();
+        let mut renamed = model.decode(&image).expect("decode");
+        renamed.channels[0].name = "Uno".to_owned();
+        model.encode(&renamed, &mut image).expect("encode");
+        assert_eq!(keys(&image)[0], 7);
+
+        let mut image = keyed_image();
+        let mut replaced = model.decode(&image).expect("decode");
+        replaced.channels[0].name = "Other".to_owned();
+        replaced.channels[0].rx_hz += 12_500;
+        model.encode(&replaced, &mut image).expect("encode");
+        assert_eq!(keys(&image)[0], 0);
+    }
+
+    #[test]
+    fn entries_that_share_a_name_keep_it_on_the_radio() {
+        let model = Rt4D;
+        let mut source = sample();
+        source.contacts.push(contact("TG3", 3));
+        let mut image = model.blank_image();
+        model.encode(&source, &mut image).expect("encode");
+        let slot = 3 * CONTACTS.stride as usize;
+        let contacts = CONTACTS.whole_mut(&mut image).expect("contacts");
+        put_name(&mut contacts[slot + records::CONTACT_NAME_AT..], "TG2");
+        let channels = CHANNELS.whole_mut(&mut image).expect("channels");
+        put_name(&mut channels[0x30 + channel::NAME_AT..], "One");
+
+        let read = model.decode(&image).expect("decode");
+        assert_eq!(read.contacts[3].name, "TG2 (2)");
+        assert_eq!(read.channels[1].name, "One (2)");
+        let mut written = image.clone();
+        model.encode(&read, &mut written).expect("encode");
+        assert_eq!(written, image);
+    }
+
+    fn put_name(field: &mut [u8], name: &str) {
+        layout::put_text(field, 0, NAME_LEN, name);
+    }
+
+    #[test]
+    fn a_zone_keeps_the_channels_it_stood_on() {
+        let model = Rt4D;
+        let mut image = model.blank_image();
+        model.encode(&sample(), &mut image).expect("encode");
+        let selected =
+            |image: &Image| records::zone_selected(ZONES.record(image, 0).expect("zone"));
+        assert_eq!(selected(&image), [1, 1]);
+        ZONES.whole_mut(&mut image).expect("zones")[0] = 0;
+        let mut read = model.decode(&image).expect("decode");
+        model.encode(&read, &mut image).expect("encode");
+        assert_eq!(selected(&image), [0, 1]);
+        read.channels.swap(0, 1);
+        model.encode(&read, &mut image).expect("encode");
+        assert_eq!(selected(&image), [1, 0]);
+    }
+
+    #[test]
+    fn a_channel_with_an_unreadable_name_is_kept() {
         let model = Rt4D;
         let mut image = model.blank_image();
         model.encode(&sample(), &mut image).expect("encode");
@@ -479,7 +851,8 @@ mod tests {
         record[0x30 + 0x20] = 0x05;
         record[0x30 + 0x21] = 0xff;
         let decoded = model.decode(&image).expect("decode");
-        assert_eq!(decoded.channels.len(), 1);
+        assert_eq!(decoded.channels.len(), 2);
+        assert_eq!(decoded.channels[1].name, "Channel");
         let mut written = model.blank_image();
         let report = model.encode(&decoded, &mut written).expect("encode");
         let again = model.decode(&written).expect("decode");
@@ -491,11 +864,14 @@ mod tests {
         let descriptor = Rt4D.descriptor();
         assert_eq!(descriptor.id, MODEL_ID);
         assert_eq!(descriptor.model, "RT-4D");
-        assert!(descriptor.usb.is_empty());
+        assert_eq!(descriptor.usb, [CABLE]);
         assert_eq!(Rt4D.erased_byte(), 0xff);
         assert_eq!(
             descriptor.transfer_bytes,
-            0x400 + 1024 * 0x30 + 250 * 0x208 + 10_000 * 0x15 + 250 * 0x50_u64
+            SEGMENTS
+                .iter()
+                .map(|segment| u64::from(segment.len))
+                .sum::<u64>()
         );
     }
 }

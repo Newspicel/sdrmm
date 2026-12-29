@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use crate::{
-    CpsError, Image, RadioModel, RadioSession, RegionKind, bits::is_erased, image::changed_blocks,
+    CpsError, Image, RadioModel, RadioSession, Region, RegionKind, bits::is_erased,
+    image::changed_blocks,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +26,77 @@ pub trait TransferControl: Send {
 pub struct Silent;
 
 impl TransferControl for Silent {}
+
+const ATTEMPTS: u32 = 3;
+
+struct Unit {
+    blocks: Vec<(u32, Vec<u8>)>,
+    erases: bool,
+}
+
+/// What a write sends, in steps that each leave the radio consistent.
+pub struct WritePlan {
+    units: Vec<Unit>,
+}
+
+impl WritePlan {
+    pub fn new(
+        session: &dyn RadioSession,
+        before: &Image,
+        after: &Image,
+    ) -> Result<Self, CpsError> {
+        let block = session.block_size().max(1);
+        let mut wanted = before.clone();
+        for (addr, data) in after.segments() {
+            wanted.put(addr, data);
+        }
+        let mut erased = BTreeSet::new();
+        let mut units = Vec::new();
+        for (addr, data) in changed_blocks(before, after, block) {
+            let Some(region) = session.erase_unit(addr) else {
+                units.push(Unit {
+                    blocks: vec![(addr, data)],
+                    erases: false,
+                });
+                continue;
+            };
+            if erased.insert(region.addr) {
+                units.push(Unit {
+                    blocks: region_blocks(&wanted, region, block)?,
+                    erases: true,
+                });
+            }
+        }
+        Ok(Self { units })
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.units
+            .iter()
+            .flat_map(|unit| &unit.blocks)
+            .map(|(_, data)| data.len() as u64)
+            .sum()
+    }
+}
+
+fn region_blocks(
+    image: &Image,
+    region: Region,
+    block: u32,
+) -> Result<Vec<(u32, Vec<u8>)>, CpsError> {
+    let data = image
+        .get(region.addr, region.len as usize)
+        .ok_or(CpsError::MissingRegion {
+            addr: region.addr,
+            len: region.len as usize,
+        })?;
+    Ok((region.addr..)
+        .step_by(block as usize)
+        .zip(data.chunks(block as usize))
+        .map(|(addr, block)| (addr, block.to_vec()))
+        .collect())
+}
 
 pub struct Transfer;
 
@@ -84,32 +158,53 @@ impl Transfer {
         Ok(image)
     }
 
+    /// Cancelling takes effect between the steps of the plan, never inside an erased stretch.
     pub fn write(
-        model: &dyn RadioModel,
         session: &mut dyn RadioSession,
-        before: &Image,
-        after: &Image,
+        plan: &WritePlan,
         control: &dyn TransferControl,
     ) -> Result<u64, CpsError> {
-        let block = session.block_size().max(1);
-        let blocks = changed_blocks(before, after, block);
-        let total: u64 = blocks.iter().map(|(_, data)| data.len() as u64).sum();
+        let total = plan.bytes();
         let mut done = 0u64;
-        for (addr, data) in &blocks {
+        for unit in &plan.units {
             if control.cancelled() {
                 return Err(CpsError::Cancelled);
             }
-            session.write(*addr, data)?;
-            done += data.len() as u64;
-            control.report(Progress {
-                step: "writing".to_owned(),
-                done,
-                total,
-            });
+            let mut attempt = 1;
+            while let Err(error) = write_unit(session, unit, done, total, control) {
+                if !unit.erases || attempt == ATTEMPTS {
+                    return Err(error);
+                }
+                tracing::warn!(%error, attempt, "a radio write is sent again");
+                attempt += 1;
+            }
+            done += unit
+                .blocks
+                .iter()
+                .map(|(_, data)| data.len() as u64)
+                .sum::<u64>();
         }
-        let _ = model;
         Ok(done)
     }
+}
+
+fn write_unit(
+    session: &mut dyn RadioSession,
+    unit: &Unit,
+    mut done: u64,
+    total: u64,
+    control: &dyn TransferControl,
+) -> Result<(), CpsError> {
+    for (addr, data) in &unit.blocks {
+        session.write(*addr, data)?;
+        done += data.len() as u64;
+        control.report(Progress {
+            step: "writing".to_owned(),
+            done,
+            total,
+        });
+    }
+    Ok(())
 }
 
 fn chunk_size(kind: RegionKind, block: u32) -> u32 {
@@ -164,9 +259,12 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct StubSession {
         reads: Arc<AtomicU32>,
         writes: Arc<AtomicU32>,
+        erases: Option<Region>,
+        failures: u32,
     }
 
     impl RadioSession for StubSession {
@@ -178,6 +276,10 @@ mod tests {
             16
         }
 
+        fn erase_unit(&self, _addr: u32) -> Option<Region> {
+            self.erases
+        }
+
         fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError> {
             self.reads.fetch_add(1, Ordering::Relaxed);
             let filled = if addr < 0x1080 { 0x5a } else { 0 };
@@ -187,6 +289,10 @@ mod tests {
 
         fn write(&mut self, _addr: u32, _data: &[u8]) -> Result<(), CpsError> {
             self.writes.fetch_add(1, Ordering::Relaxed);
+            if self.failures > 0 {
+                self.failures -= 1;
+                return Err(CpsError::Transport("stub".to_owned()));
+            }
             Ok(())
         }
 
@@ -234,7 +340,7 @@ mod tests {
         let reads = Arc::new(AtomicU32::new(0));
         let mut session = StubSession {
             reads: reads.clone(),
-            writes: Arc::new(AtomicU32::new(0)),
+            ..StubSession::default()
         };
         let image = Transfer::read(&StubModel, &mut session, &Silent).expect("read");
         assert_eq!(image.get(0x0000, 64), Some([0x5a; 64].as_slice()));
@@ -245,29 +351,63 @@ mod tests {
 
     #[test]
     fn only_changed_blocks_reach_the_radio() {
-        let writes = Arc::new(AtomicU32::new(0));
-        let mut session = StubSession {
-            reads: Arc::new(AtomicU32::new(0)),
-            writes: writes.clone(),
-        };
+        let mut session = StubSession::default();
+        let (before, after) = one_byte_apart();
+        let plan = WritePlan::new(&session, &before, &after).expect("plan");
+        let sent = Transfer::write(&mut session, &plan, &Silent).expect("write");
+        assert_eq!(sent, 16);
+        assert_eq!(session.writes.load(Ordering::Relaxed), 1);
+    }
+
+    fn one_byte_apart() -> (Image, Image) {
         let mut before = Image::new();
         before.allocate(0, 64, 0);
         let mut after = before.clone();
-        if let Some(slot) = after.get_mut(32, 1) {
-            slot[0] = 1;
-        }
-        let sent =
-            Transfer::write(&StubModel, &mut session, &before, &after, &Silent).expect("write");
-        assert_eq!(sent, 16);
-        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        after.put(32, &[1]);
+        (before, after)
+    }
+
+    #[test]
+    fn a_change_in_an_erased_stretch_sends_all_of_it_and_starts_over_when_it_fails() {
+        let mut session = StubSession {
+            erases: Some(Region::fixed("head", 0, 64)),
+            failures: 1,
+            ..StubSession::default()
+        };
+        let (before, after) = one_byte_apart();
+        let plan = WritePlan::new(&session, &before, &after).expect("plan");
+        assert_eq!(plan.bytes(), 64);
+        let sent = Transfer::write(&mut session, &plan, &Silent).expect("write");
+        assert_eq!(sent, 64);
+        assert_eq!(session.writes.load(Ordering::Relaxed), 1 + 4);
+
+        session.failures = u32::MAX;
+        assert!(Transfer::write(&mut session, &plan, &Silent).is_err());
+    }
+
+    #[test]
+    fn an_older_backup_is_completed_from_what_the_radio_holds() {
+        let session = StubSession {
+            erases: Some(Region::fixed("head", 0, 64)),
+            ..StubSession::default()
+        };
+        let mut before = Image::new();
+        before.allocate(0, 64, 7);
+        let mut backup = Image::new();
+        backup.put(0, &[9; 16]);
+        let plan = WritePlan::new(&session, &before, &backup).expect("plan");
+        let sent: Vec<u8> = plan.units[0]
+            .blocks
+            .iter()
+            .flat_map(|(_, data)| data.clone())
+            .collect();
+        assert_eq!(sent[..16], [9; 16]);
+        assert_eq!(sent[16..], [7; 48]);
     }
 
     #[test]
     fn a_cancelled_transfer_stops_instead_of_finishing() {
-        let mut session = StubSession {
-            reads: Arc::new(AtomicU32::new(0)),
-            writes: Arc::new(AtomicU32::new(0)),
-        };
+        let mut session = StubSession::default();
         let error = Transfer::read(&StubModel, &mut session, &Cancelling::default())
             .expect_err("cancelled");
         assert!(error.is_cancelled(), "{error}");

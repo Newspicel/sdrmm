@@ -4,13 +4,24 @@ use sdrmm_wire::cps::RadioIdent;
 
 use super::{
     frame::{ACK, Command, PAGE_BYTES, PAGE_REPLY_BYTES, page_payload},
+    layout::{CONTACTS, ERASED, SETTINGS},
+    records::ALL_CALL_RAW,
     rt4d::MODEL_ID,
-    segments::{Placement, place},
+    segments::{Placement, place, segment_at},
 };
-use crate::{CpsError, RadioSession, SerialLink, bits::get_u16_le};
+use crate::{
+    CpsError, RadioSession, Region, SerialLink,
+    bits::{get_u16_le, get_u32_le},
+};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
-const IDENTITY_PAGE: u32 = 0x2000;
+/// The first page of a segment answers only once all of it is erased.
+const ERASE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A radio that was written restarts when it leaves programming and stays silent for 12 seconds.
+const ENTER_TIMEOUT: Duration = Duration::from_millis(1500);
+const ENTER_ATTEMPTS: u32 = 10;
+const REFW_MARKERS: [u32; 2] = [0x2ffc, 0x3ffc];
+const REFW_MARKER: &[u8] = b"DTCN";
 const SIGNATURE_AT: usize = 12;
 const SIGNATURE: u16 = 0xabcd;
 const REPORTED_MODEL: &str = "RT4D";
@@ -45,17 +56,46 @@ impl Rt4DSession {
                 reason: "the session is already closed".to_owned(),
             }),
             Phase::Idle => {
-                self.send_acknowledged("enter", Command::Enter)?;
+                self.enter()?;
                 self.phase = Phase::Programming;
                 Ok(())
             }
         }
     }
 
-    fn send_acknowledged(&mut self, step: &'static str, command: Command) -> Result<(), CpsError> {
+    fn enter(&mut self) -> Result<(), CpsError> {
+        let mut refusal = None;
+        for _ in 1..ENTER_ATTEMPTS {
+            match self.send_acknowledged("enter", Command::Enter, ENTER_TIMEOUT) {
+                Err(CpsError::Timeout { .. }) => {}
+                Err(error @ CpsError::Protocol { .. }) => {
+                    refusal = Some(error);
+                    self.wait_out_noise()?;
+                }
+                settled => return settled,
+            }
+        }
+        self.send_acknowledged("enter", Command::Enter, ENTER_TIMEOUT)
+            .map_err(|error| refusal.unwrap_or(error))
+    }
+
+    fn wait_out_noise(&mut self) -> Result<(), CpsError> {
+        match self.link.receive(&mut [0u8; PAGE_BYTES], ENTER_TIMEOUT) {
+            Ok(()) | Err(CpsError::Timeout { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn send_acknowledged(
+        &mut self,
+        step: &'static str,
+        command: Command,
+        timeout: Duration,
+    ) -> Result<(), CpsError> {
+        self.link.discard_input()?;
         self.link.send(&command.to_bytes())?;
         let mut reply = [0u8; 1];
-        self.link.receive(&mut reply, REPLY_TIMEOUT)?;
+        self.link.receive(&mut reply, timeout)?;
         if reply[0] == ACK {
             return Ok(());
         }
@@ -66,6 +106,7 @@ impl Rt4DSession {
     }
 
     fn read_page(&mut self, page: u16) -> Result<[u8; PAGE_BYTES], CpsError> {
+        self.link.discard_input()?;
         self.link.send(&Command::ReadPage { page }.to_bytes())?;
         let mut reply = [0u8; PAGE_REPLY_BYTES];
         self.link.receive(&mut reply, REPLY_TIMEOUT)?;
@@ -74,32 +115,62 @@ impl Rt4DSession {
         Ok(data)
     }
 
-    fn write_page(&mut self, at: Placement, data: &[u8; PAGE_BYTES]) -> Result<(), CpsError> {
-        self.send_acknowledged(
-            "write",
-            Command::WritePage {
-                segment: at.segment,
-                page: at.page,
-                data,
-            },
-        )
+    fn write_page(
+        &mut self,
+        addr: u32,
+        at: Placement,
+        data: &[u8; PAGE_BYTES],
+    ) -> Result<(), CpsError> {
+        let timeout = if at.page == 0 {
+            ERASE_TIMEOUT
+        } else {
+            REPLY_TIMEOUT
+        };
+        let command = Command::WritePage {
+            code: at.code,
+            page: at.page,
+            data,
+        };
+        self.send_acknowledged("write", command, timeout)?;
+        if self.read_page(page_of(addr)?)? != *data {
+            return Err(CpsError::Protocol {
+                step: "verify",
+                reason: format!("{addr:#x} reads back differently"),
+            });
+        }
+        Ok(())
     }
 
-    fn page_holding(&mut self, addr: u32, head: &[u8]) -> Result<[u8; PAGE_BYTES], CpsError> {
-        if let Ok(whole) = <[u8; PAGE_BYTES]>::try_from(head) {
-            return Ok(whole);
+    fn check_firmware(&mut self) -> Result<(), CpsError> {
+        for marker in REFW_MARKERS {
+            let mut held = [0u8; REFW_MARKER.len()];
+            self.read(marker, &mut held)?;
+            if held == REFW_MARKER {
+                return Err(unsupported_firmware("REFW"));
+            }
         }
-        let mut page = self.read_page(page_of(addr)?)?;
-        page[..head.len()].copy_from_slice(head);
-        Ok(page)
+        let mut first = [0u8; 5];
+        self.read(CONTACTS.base, &mut first)?;
+        let all_call = first[0] == 2 && get_u32_le(&first, 1) == ALL_CALL_RAW;
+        if all_call || first == [ERASED; 5] {
+            Ok(())
+        } else {
+            Err(unsupported_firmware("firmware older than 3.18"))
+        }
     }
 
-    fn leave(&mut self) {
-        if self.phase == Phase::Programming && self.link.send(&Command::Leave.to_bytes()).is_ok() {
-            let mut reply = [0u8; 1];
-            let _ = self.link.receive(&mut reply, REPLY_TIMEOUT);
+    fn leave(&mut self) -> Result<(), CpsError> {
+        if std::mem::replace(&mut self.phase, Phase::Closed) != Phase::Programming {
+            return Ok(());
         }
-        self.phase = Phase::Closed;
+        self.link.send(&Command::Leave.to_bytes())
+    }
+}
+
+fn unsupported_firmware(found: &str) -> CpsError {
+    CpsError::Protocol {
+        step: "identify",
+        reason: format!("{found} keeps its codeplug elsewhere"),
     }
 }
 
@@ -110,40 +181,29 @@ fn page_of(addr: u32) -> Result<u16, CpsError> {
     })
 }
 
-struct Page {
-    at: Placement,
-    addr: u32,
-    offset: usize,
-}
+type Page<'a> = (u32, Placement, &'a [u8; PAGE_BYTES]);
 
-fn placements(addr: u32, len: usize) -> Result<Vec<Page>, CpsError> {
-    let mut plan = Vec::with_capacity(len.div_ceil(PAGE_BYTES));
-    let mut offset = 0usize;
-    while offset < len {
-        let take = PAGE_BYTES.min(len - offset);
-        let page = page_at(addr, offset, take).ok_or_else(|| CpsError::Protocol {
-            step: "write",
-            reason: format!("{addr:#x} (+{offset:#x}) is outside every writable segment"),
-        })?;
-        plan.push(page);
-        offset += take;
+fn whole_pages(addr: u32, data: &[u8]) -> Result<Vec<Page<'_>>, CpsError> {
+    let outside = || CpsError::Protocol {
+        step: "write",
+        reason: format!("{addr:#x} (+{:#x}) is no run of writable pages", data.len()),
+    };
+    let (pages, rest) = data.as_chunks::<PAGE_BYTES>();
+    if !rest.is_empty() {
+        return Err(outside());
     }
-    Ok(plan)
-}
-
-fn page_at(addr: u32, offset: usize, take: usize) -> Option<Page> {
-    let page_addr = addr.checked_add(u32::try_from(offset).ok()?)?;
-    Some(Page {
-        at: place(page_addr, take)?,
-        addr: page_addr,
-        offset,
-    })
+    (addr..)
+        .step_by(PAGE_BYTES)
+        .zip(pages)
+        .map(|(at, page)| Some((at, place(at)?, page)))
+        .collect::<Option<_>>()
+        .ok_or_else(outside)
 }
 
 impl RadioSession for Rt4DSession {
     fn identify(&mut self) -> Result<RadioIdent, CpsError> {
         self.ensure_programming()?;
-        let page = self.read_page(page_of(IDENTITY_PAGE)?)?;
+        let page = self.read_page(page_of(SETTINGS.base)?)?;
         let signature = get_u16_le(&page, SIGNATURE_AT);
         if signature != SIGNATURE {
             return Err(CpsError::Protocol {
@@ -151,6 +211,7 @@ impl RadioSession for Rt4DSession {
                 reason: format!("signature {signature:#06x} is not an RT-4D"),
             });
         }
+        self.check_firmware()?;
         Ok(RadioIdent {
             reported_model: REPORTED_MODEL.to_owned(),
             firmware: None,
@@ -161,6 +222,10 @@ impl RadioSession for Rt4DSession {
 
     fn block_size(&self) -> u32 {
         PAGE_BYTES as u32
+    }
+
+    fn erase_unit(&self, addr: u32) -> Option<Region> {
+        segment_at(addr)
     }
 
     fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError> {
@@ -178,12 +243,10 @@ impl RadioSession for Rt4DSession {
     }
 
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), CpsError> {
-        let plan = placements(addr, data.len())?;
+        let pages = whole_pages(addr, data)?;
         self.ensure_programming()?;
-        for page in plan {
-            let end = (page.offset + PAGE_BYTES).min(data.len());
-            let whole = self.page_holding(page.addr, &data[page.offset..end])?;
-            self.write_page(page.at, &whole)?;
+        for (at, placement, page) in pages {
+            self.write_page(at, placement, page)?;
         }
         Ok(())
     }
@@ -192,7 +255,7 @@ impl RadioSession for Rt4DSession {
         if self.phase == Phase::Closed {
             return Ok(());
         }
-        self.leave();
+        self.leave()?;
         self.link.set_control_lines(false)
     }
 }
@@ -200,7 +263,7 @@ impl RadioSession for Rt4DSession {
 impl Drop for Rt4DSession {
     fn drop(&mut self) {
         if self.phase != Phase::Closed {
-            self.leave();
+            let _ = self.leave();
             let _ = self.link.set_control_lines(false);
         }
     }
@@ -274,21 +337,45 @@ mod tests {
         data
     }
 
-    #[test]
-    fn identify_enters_programming_once_and_checks_the_signature() {
-        let (mut radio, sent) = session(vec![
+    fn contacts_page() -> [u8; PAGE_BYTES] {
+        let mut data = [0xffu8; PAGE_BYTES];
+        data[..5].copy_from_slice(&[0x02, 0xaa, 0xaa, 0xaa, 0xaa]);
+        data
+    }
+
+    fn identity(refw: &[u8; PAGE_BYTES], contacts: &[u8; PAGE_BYTES]) -> Vec<Vec<u8>> {
+        vec![
             vec![ACK],
             page_reply(8, &signed_page()),
-            page_reply(8, &signed_page()),
-        ]);
+            page_reply(11, &[0xff; PAGE_BYTES]),
+            page_reply(15, refw),
+            page_reply(0x178, contacts),
+        ]
+    }
+
+    #[test]
+    fn identify_enters_programming_once_and_checks_the_signature() {
+        let (mut radio, sent) = session(identity(&[0xff; PAGE_BYTES], &contacts_page()));
         let ident = radio.identify().expect("identify");
         assert_eq!(ident.reported_model, "RT4D");
         assert_eq!(ident.model_id.as_deref(), Some(MODEL_ID));
-        radio.identify().expect("identify again");
-        let mut expected = ENTER.to_vec();
-        expected.extend_from_slice(&[0x52, 0x00, 0x08, 0x5a]);
-        expected.extend_from_slice(&[0x52, 0x00, 0x08, 0x5a]);
-        assert_eq!(sent_bytes(&sent), expected);
+        let bytes = sent_bytes(&sent);
+        assert!(bytes.starts_with(&[0x34, 0x52, 0x05, 0x10, 0x9b, 0x52, 0x00, 0x08, 0x5a]));
+        assert_eq!(bytes.len(), ENTER.len() + 4 * 4);
+    }
+
+    #[test]
+    fn a_firmware_with_another_layout_is_refused() {
+        let mut refw = [0xffu8; PAGE_BYTES];
+        refw[0x3fc..].copy_from_slice(REFW_MARKER);
+        for replies in [
+            identity(&refw, &contacts_page()),
+            identity(&[0xff; PAGE_BYTES], &[0x11; PAGE_BYTES]),
+        ] {
+            let (mut radio, _) = session(replies);
+            let error = radio.identify().expect_err("another layout");
+            assert!(error.to_string().contains("elsewhere"), "{error}");
+        }
     }
 
     #[test]
@@ -313,6 +400,15 @@ mod tests {
     }
 
     #[test]
+    fn a_radio_that_is_still_restarting_is_asked_again() {
+        let mut replies = identity(&[0xff; PAGE_BYTES], &contacts_page());
+        replies.splice(0..0, [Vec::new(), vec![0xfc; 3], Vec::new()]);
+        let (mut radio, sent) = session(replies);
+        radio.identify().expect("identify");
+        assert!(sent_bytes(&sent).starts_with(&ENTER.repeat(4)));
+    }
+
+    #[test]
     fn a_page_read_is_checked_and_sliced() {
         let mut data = [0u8; PAGE_BYTES];
         data[0x10..0x14].copy_from_slice(&[1, 2, 3, 4]);
@@ -331,51 +427,52 @@ mod tests {
     }
 
     #[test]
-    fn a_write_outside_the_segments_sends_nothing() {
+    fn a_write_that_is_no_run_of_pages_sends_nothing() {
         let (mut radio, sent) = session(Vec::new());
-        assert!(matches!(
-            radio.write(0x1000, &[0u8; 16]),
-            Err(CpsError::Protocol { step: "write", .. })
-        ));
-        assert!(matches!(
-            radio.write(0x1_c000, &[0u8; 2 * PAGE_BYTES]),
-            Err(CpsError::Protocol { step: "write", .. })
-        ));
+        for (addr, len) in [
+            (0x1000, PAGE_BYTES),
+            (0x1_c000, 2 * PAGE_BYTES),
+            (0x4000, 16),
+            (0x4010, PAGE_BYTES),
+        ] {
+            assert!(matches!(
+                radio.write(addr, &vec![0u8; len]),
+                Err(CpsError::Protocol { step: "write", .. })
+            ));
+        }
         assert!(sent_bytes(&sent).is_empty());
     }
 
     #[test]
-    fn a_write_frame_names_its_segment_and_page() {
+    fn a_written_page_names_its_segment_and_is_read_back() {
         let mut page = [0x33u8; PAGE_BYTES];
         page[..2].copy_from_slice(&[0x44, 0x55]);
-        let (mut radio, sent) = session(vec![vec![ACK], vec![ACK]]);
+        let (mut radio, sent) = session(vec![vec![ACK], vec![ACK], page_reply(0x12, &page)]);
         radio.write(0x4800, &page).expect("write");
         let bytes = sent_bytes(&sent);
-        let frame = &bytes[ENTER.len()..];
-        assert_eq!(frame.len(), PAGE_BYTES + 5);
-        assert_eq!(&frame[..6], &[0x09, 0x01, 0x00, 0x02, 0x44, 0x55]);
-        assert!(frame[6..PAGE_BYTES + 4].iter().all(|byte| *byte == 0x33));
-        assert_eq!(frame[PAGE_BYTES + 4], sum8(&frame[..PAGE_BYTES + 4]));
+        let (frame, read) = bytes[ENTER.len()..].split_at(PAGE_BYTES + 4);
+        assert_eq!(&frame[..5], &[0x91, 0x00, 0x02, 0x44, 0x55]);
+        assert!(frame[5..PAGE_BYTES + 3].iter().all(|byte| *byte == 0x33));
+        assert_eq!(frame[PAGE_BYTES + 3], sum8(&frame[..PAGE_BYTES + 3]));
+        assert_eq!(read, [0x52, 0x00, 0x12, 0x64]);
     }
 
     #[test]
-    fn a_partial_page_keeps_the_bytes_already_on_the_radio() {
-        let mut held = [0xffu8; PAGE_BYTES];
-        held[2..].fill(0x77);
-        let (mut radio, sent) = session(vec![vec![ACK], page_reply(0x12, &held), vec![ACK]]);
-        radio.write(0x4800, &[0x11, 0x22]).expect("write");
-        let bytes = sent_bytes(&sent);
-        let read = &bytes[ENTER.len()..ENTER.len() + 4];
-        assert_eq!(read, &[0x52, 0x00, 0x12, 0x64]);
-        let frame = &bytes[ENTER.len() + read.len()..];
-        assert_eq!(frame.len(), PAGE_BYTES + 5);
-        assert_eq!(&frame[..6], &[0x09, 0x01, 0x00, 0x02, 0x11, 0x22]);
-        assert!(frame[6..PAGE_BYTES + 4].iter().all(|byte| *byte == 0x77));
+    fn a_page_that_reads_back_differently_fails_the_write() {
+        let (mut radio, _) = session(vec![
+            vec![ACK],
+            vec![ACK],
+            page_reply(0x10, &[0x22; PAGE_BYTES]),
+        ]);
+        assert!(matches!(
+            radio.write(0x4000, &[0x33; PAGE_BYTES]),
+            Err(CpsError::Protocol { step: "verify", .. })
+        ));
     }
 
     #[test]
     fn finish_leaves_programming_once() {
-        let (mut radio, sent) = session(vec![vec![ACK], page_reply(8, &signed_page())]);
+        let (mut radio, sent) = session(identity(&[0xff; PAGE_BYTES], &contacts_page()));
         radio.identify().expect("identify");
         radio.finish().expect("finish");
         radio.finish().expect("finish twice");

@@ -16,7 +16,7 @@ pub use image::{Image, Region, RegionKind};
 pub use model::{RadioModel, RadioSession};
 pub use registry::{ModelRegistry, model, models};
 pub use serial::{SerialBackend, SerialLink, SystemSerial};
-pub use transfer::{Progress, Transfer, TransferControl};
+pub use transfer::{Progress, Transfer, TransferControl, WritePlan};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CpsError {

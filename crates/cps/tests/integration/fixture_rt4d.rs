@@ -35,6 +35,12 @@ fn an_rt4d_image_laid_out_by_hand_decodes_into_the_codeplug_it_holds() {
         codeplug.contacts,
         vec![
             Contact {
+                name: "All Call".to_owned(),
+                kind: ContactKind::All,
+                number: ALL_CALL_NUMBER,
+                ring: false,
+            },
+            Contact {
                 name: "DL Berlin".to_owned(),
                 kind: ContactKind::Group,
                 number: 2621,
@@ -44,12 +50,6 @@ fn an_rt4d_image_laid_out_by_hand_decodes_into_the_codeplug_it_holds() {
                 name: "DL Nord".to_owned(),
                 kind: ContactKind::Group,
                 number: 2622,
-                ring: false,
-            },
-            Contact {
-                name: "All Call".to_owned(),
-                kind: ContactKind::All,
-                number: ALL_CALL_NUMBER,
                 ring: false,
             },
         ]

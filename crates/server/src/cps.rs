@@ -8,7 +8,7 @@ use std::{
 
 use sdrmm_cps::{
     CpsError, Image, Progress, RadioModel, SerialBackend, SystemSerial, Transfer, TransferControl,
-    image::changed_blocks, model,
+    WritePlan, model,
 };
 use sdrmm_wire::{
     cps::Codeplug, cps::CpsCodeplugRequest, cps::CpsJob, cps::CpsJobKind, cps::CpsJobState,
@@ -337,17 +337,15 @@ impl CpsHub {
         let before = Transfer::read(radio, session.as_mut(), &control)?;
         let mut after = backup.unwrap_or_else(|| before.clone());
         let report = radio.encode(codeplug, &mut after)?;
+        let plan = WritePlan::new(session.as_ref(), &before, &after)?;
         {
             let mut job = entry.lock();
             job.report = Some(report);
             "writing".clone_into(&mut job.step);
             job.done_bytes = 0;
-            job.total_bytes = changed_blocks(&before, &after, session.block_size().max(1))
-                .iter()
-                .map(|(_, data)| data.len() as u64)
-                .sum();
+            job.total_bytes = plan.bytes();
         }
-        Transfer::write(radio, session.as_mut(), &before, &after, &control)?;
+        Transfer::write(session.as_mut(), &plan, &control)?;
         session.finish()?;
         Ok(())
     }

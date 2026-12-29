@@ -8,7 +8,6 @@ const SESSION_PREFIX: [u8; 3] = [0x34, 0x52, 0x05];
 const ENTER_CODE: u8 = 0x10;
 const LEAVE_CODE: u8 = 0xee;
 const READ_CODE: u8 = 0x52;
-const WRITE_CODE: u8 = 0x09;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command<'a> {
@@ -18,7 +17,7 @@ pub enum Command<'a> {
         page: u16,
     },
     WritePage {
-        segment: u8,
+        code: u8,
         page: u16,
         data: &'a [u8; PAGE_BYTES],
     },
@@ -43,11 +42,7 @@ impl Command<'_> {
                 let [hi, lo] = page.to_be_bytes();
                 vec![READ_CODE, hi, lo]
             }
-            Self::WritePage {
-                segment,
-                page,
-                data,
-            } => write_body(segment, page, data),
+            Self::WritePage { code, page, data } => write_body(code, page, data),
         }
     }
 }
@@ -58,10 +53,10 @@ fn session_body(code: u8) -> Vec<u8> {
     body
 }
 
-fn write_body(segment: u8, page: u16, data: &[u8; PAGE_BYTES]) -> Vec<u8> {
+fn write_body(code: u8, page: u16, data: &[u8; PAGE_BYTES]) -> Vec<u8> {
     let [hi, lo] = page.to_be_bytes();
-    let mut body = Vec::with_capacity(PAGE_BYTES + 5);
-    body.extend_from_slice(&[WRITE_CODE, segment, hi, lo]);
+    let mut body = Vec::with_capacity(PAGE_BYTES + 4);
+    body.extend_from_slice(&[code, hi, lo]);
     body.extend_from_slice(data);
     body
 }
@@ -102,15 +97,15 @@ mod tests {
         let mut page = [0xffu8; PAGE_BYTES];
         page[0] = 0xaa;
         let frame = Command::WritePage {
-            segment: 3,
+            code: 0x93,
             page: 1,
             data: &page,
         }
         .to_bytes();
-        assert_eq!(frame.len(), PAGE_BYTES + 5);
-        assert_eq!(&frame[..5], &[0x09, 0x03, 0x00, 0x01, 0xaa]);
-        assert!(frame[5..PAGE_BYTES + 4].iter().all(|byte| *byte == 0xff));
-        assert_eq!(frame[PAGE_BYTES + 4], sum8(&frame[..PAGE_BYTES + 4]));
+        assert_eq!(frame.len(), PAGE_BYTES + 4);
+        assert_eq!(&frame[..4], &[0x93, 0x00, 0x01, 0xaa]);
+        assert!(frame[4..PAGE_BYTES + 3].iter().all(|byte| *byte == 0xff));
+        assert_eq!(frame[PAGE_BYTES + 3], sum8(&frame[..PAGE_BYTES + 3]));
     }
 
     #[test]

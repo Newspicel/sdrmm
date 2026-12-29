@@ -41,7 +41,6 @@ impl Field {
     }
 }
 
-const PROMISCUOUS: Field = Field::new(0, 0, 1);
 const SECOND_SLOT: Field = Field::new(0, 1, 1);
 const OWN_ID_ENABLED: Field = Field::new(0, 3, 1);
 const TX_MODE: Field = Field::new(0, 4, 2);
@@ -57,20 +56,32 @@ const TX_FREQ_AT: usize = 0x09;
 const RX_TONE_AT: usize = 0x0d;
 const TX_TONE_AT: usize = 0x0f;
 const CONTACT_AT: usize = 0x11;
-const GROUP_LIST_AT: usize = 0x14;
+const GROUP_LIST_AT: usize = 0x13;
 const OWN_ID_AT: usize = 0x16;
-const NAME_AT: usize = 0x20;
+pub const NAME_AT: usize = 0x20;
 pub const NAME_LEN: usize = 16;
 
 const RX_ONLY: u8 = 1;
-const NO_CONTACT: u16 = u16::MAX;
+/// The radio has no channel without a contact; its first one is always the All Call.
+const ALL_CALL_SLOT: u16 = 0;
+const NO_FREQUENCY: u32 = u32::MAX;
 const HZ_PER_UNIT: u64 = 10;
 
-const TONE_NONE: u16 = 0x0fff;
+const TONE_NONE: u16 = 0;
 const TONE_CODE_MASK: u16 = 0x0fff;
 const TONE_CTCSS: u16 = 1;
 const TONE_DCS_NORMAL: u16 = 2;
 const TONE_DCS_INVERTED: u16 = 3;
+
+/// A channel as the factory software creates it: colour code 1, 180 s time-out, tail tone on.
+pub const FRESH: [u8; 0x30] = {
+    let mut record = [0u8; 0x30];
+    record[0x01] = 0x10;
+    record[0x02] = 0x0e;
+    record[0x03] = 0x01;
+    record[OWN_ID_AT] = 0x01;
+    record
+};
 
 pub fn tone_from_word(word: u16) -> Option<Tone> {
     let code = word & TONE_CODE_MASK;
@@ -101,6 +112,20 @@ pub fn tone_word(tone: Option<Tone>) -> u16 {
             (kind << 12) | dcs_to_binary(code)
         }
     }
+}
+
+fn put_tone(record: &mut [u8], at: usize, tone: Option<Tone>) {
+    if tone_from_word(get_u16_le(record, at)) != tone {
+        set_u16_le(record, at, tone_word(tone));
+    }
+}
+
+pub fn is_analogue(record: &[u8]) -> bool {
+    ANALOGUE.is_set(record)
+}
+
+pub fn rx_hz(record: &[u8]) -> u64 {
+    hz(record, RX_FREQ_AT)
 }
 
 fn hz(record: &[u8], at: usize) -> u64 {
@@ -162,7 +187,7 @@ pub fn decode(record: &[u8], links: &Links) -> Option<Decoded> {
         return None;
     }
     let name = text(record, NAME_AT, NAME_LEN);
-    if name.is_empty() {
+    if name.is_empty() && matches!(get_u32_le(record, RX_FREQ_AT), 0 | NO_FREQUENCY) {
         return None;
     }
     let (mode, own_id) = if ANALOGUE.is_set(record) {
@@ -213,10 +238,9 @@ fn decode_dmr(record: &[u8], links: &Links) -> (ChannelMode, Option<u32>) {
         } else {
             TimeSlot::One
         },
-        contact: match get_u16_le(record, CONTACT_AT) {
-            NO_CONTACT => None,
-            slot => links.contacts.name(usize::from(slot)),
-        },
+        contact: links
+            .contacts
+            .name(usize::from(get_u16_le(record, CONTACT_AT))),
         group_list,
         radio_id: None,
         admit: dmr_admit(DMR_ADMIT.get(record)),
@@ -233,9 +257,11 @@ pub struct Targets {
     pub own_id: Option<u32>,
 }
 
+/// Leaves every bit the codeplug does not model as the record holds it.
 pub fn encode(record: &mut [u8], channel: &Channel, targets: &Targets) {
-    PROMISCUOUS.flag(record, false);
-    TX_MODE.set(record, if channel.rx_only { RX_ONLY } else { 0 });
+    if channel.rx_only != (TX_MODE.get(record) == RX_ONLY) {
+        TX_MODE.set(record, if channel.rx_only { RX_ONLY } else { 0 });
+    }
     HIGH_POWER.flag(record, channel.power >= Power::Mid);
     put_hz(record, RX_FREQ_AT, channel.rx_hz);
     put_hz(record, TX_FREQ_AT, channel.tx_hz);
@@ -249,42 +275,30 @@ pub fn encode(record: &mut [u8], channel: &Channel, targets: &Targets) {
 fn encode_fm(record: &mut [u8], fm: &FmChannel) {
     ANALOGUE.flag(record, true);
     NARROW.flag(record, fm.bandwidth == Bandwidth::Narrow);
-    FM_ADMIT.set(record, fm_admit_raw(fm.admit));
-    DMR_ADMIT.set(record, 0);
-    set_u16_le(record, RX_TONE_AT, tone_word(fm.rx_tone));
-    set_u16_le(record, TX_TONE_AT, tone_word(fm.tx_tone));
-    SECOND_SLOT.flag(record, false);
-    COLOUR_CODE.set(record, 0);
-    OWN_ID_ENABLED.flag(record, false);
-    set_u16_le(record, CONTACT_AT, 0);
-    set_u8(record, GROUP_LIST_AT, 0);
-    set_bcd8_le(record, OWN_ID_AT, 0);
+    if fm_admit(FM_ADMIT.get(record)) != fm.admit {
+        FM_ADMIT.set(record, fm_admit_raw(fm.admit));
+    }
+    put_tone(record, RX_TONE_AT, fm.rx_tone);
+    put_tone(record, TX_TONE_AT, fm.tx_tone);
 }
 
 fn encode_dmr(record: &mut [u8], dmr: &DmrChannel, targets: &Targets) {
     ANALOGUE.flag(record, false);
-    NARROW.flag(record, true);
-    FM_ADMIT.set(record, 0);
-    DMR_ADMIT.set(record, dmr_admit_raw(dmr.admit));
-    set_u16_le(record, RX_TONE_AT, TONE_NONE);
-    set_u16_le(record, TX_TONE_AT, TONE_NONE);
+    if dmr_admit(DMR_ADMIT.get(record)) != dmr.admit {
+        DMR_ADMIT.set(record, dmr_admit_raw(dmr.admit));
+    }
     SECOND_SLOT.flag(record, dmr.time_slot == TimeSlot::Two);
     COLOUR_CODE.set(record, dmr.color_code);
-    set_u16_le(
-        record,
-        CONTACT_AT,
-        targets
-            .contact
-            .filter(|slot| *slot != NO_CONTACT)
-            .unwrap_or(NO_CONTACT),
-    );
+    set_u16_le(record, CONTACT_AT, targets.contact.unwrap_or(ALL_CALL_SLOT));
     set_u8(
         record,
         GROUP_LIST_AT,
         targets.group_list.map_or(0, |slot| slot.saturating_add(1)),
     );
     OWN_ID_ENABLED.flag(record, targets.own_id.is_some());
-    set_bcd8_le(record, OWN_ID_AT, targets.own_id.unwrap_or(0));
+    if let Some(number) = targets.own_id {
+        set_bcd8_le(record, OWN_ID_AT, number);
+    }
 }
 
 #[cfg(test)]
@@ -303,7 +317,8 @@ mod tests {
 
     #[test]
     fn subtones_round_trip_through_their_word() {
-        assert_eq!(tone_word(None), 0x0fff);
+        assert_eq!(tone_word(None), 0);
+        assert_eq!(tone_from_word(0), None);
         assert_eq!(tone_from_word(0x0fff), None);
         assert_eq!(tone_from_word(0x4123), None);
         let ctcss = Some(Tone::Ctcss { decihertz: 1230 });
@@ -395,8 +410,8 @@ mod tests {
         assert_eq!(record[0], 0b0001_1010);
         assert_eq!(record[1], 0x70);
         assert_eq!(record[3], 0x40);
-        assert_eq!(record[4], 0x40);
-        assert_eq!(record[GROUP_LIST_AT], 3);
+        assert_eq!(record[0x13], 3);
+        assert_eq!(record[0x14..0x16], [0, 0], "no encryption key");
         assert_eq!(&record[OWN_ID_AT..OWN_ID_AT + 4], &[0x02, 0x80, 0x62, 0x02]);
         let names = named_slots();
         let links = Links {
@@ -408,37 +423,68 @@ mod tests {
         assert_eq!(decoded.own_id, Some(2_628_002));
     }
 
+    /// Two records read off a radio, but for the key number.
+    const MEASURED: [&str; 2] = [
+        "0050404140807da502807da50200000000010001890001000000000000000000\
+         4d543620444d52ffffffffffffffffff",
+        "4010402100807da502807da5029e129e12010001000001000000000000000000\
+         4d543620464dffffffffffffffffffff",
+    ];
+
+    fn measured(index: usize) -> Vec<u8> {
+        MEASURED[index]
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let digits = std::str::from_utf8(pair).expect("ASCII");
+                u8::from_str_radix(digits, 16).expect("hex")
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_dmr_channel_without_a_contact_points_at_no_slot() {
-        let channel = Channel {
-            name: "Scanner".to_owned(),
-            rx_hz: 438_500_000,
-            tx_hz: 438_500_000,
-            mode: ChannelMode::Dmr(DmrChannel {
-                color_code: 1,
-                ..DmrChannel::default()
-            }),
-            ..Default::default()
-        };
-        let mut record = [0u8; RECORD];
-        let targets = Targets {
-            contact: None,
-            group_list: None,
-            own_id: None,
-        };
-        encode(&mut record, &channel, &targets);
-        assert_eq!(get_u16_le(&record, CONTACT_AT), NO_CONTACT);
+    fn a_measured_record_decodes_and_encodes_back_to_the_same_bytes() {
         let names = named_slots();
         let links = Links {
             contacts: &names,
             group_lists: &names,
         };
-        let decoded = decode(&record, &links).expect("decode");
-        assert_eq!(decoded.channel.mode, channel.mode);
+        let digital = measured(0);
+        let decoded = decode(&digital, &links).expect("decode").channel;
+        assert_eq!(decoded.name, "MT6 DMR");
+        assert_eq!(decoded.rx_hz, 444_000_000);
+        let ChannelMode::Dmr(dmr) = &decoded.mode else {
+            panic!("a DMR channel");
+        };
+        assert_eq!(dmr.color_code, 5);
+        assert_eq!(dmr.contact.as_deref(), Some("slot 1"));
+        assert_eq!(dmr.group_list.as_deref(), Some("slot 0"));
+        assert_eq!(dmr.admit, Admit::ColorCodeFree);
+        let targets = Targets {
+            contact: Some(1),
+            group_list: Some(0),
+            own_id: None,
+        };
+        let mut again = digital.clone();
+        encode(&mut again, &decoded, &targets);
+        assert_eq!(again, digital);
+
+        let analogue = measured(1);
+        let decoded = decode(&analogue, &links).expect("decode").channel;
+        let ChannelMode::Fm(fm) = &decoded.mode else {
+            panic!("an FM channel");
+        };
+        assert_eq!(fm.bandwidth, Bandwidth::Wide);
+        assert_eq!(fm.tx_tone, Some(Tone::Ctcss { decihertz: 670 }));
+        let mut again = analogue.clone();
+        encode(&mut again, &decoded, &targets);
+        assert_eq!(again, analogue);
     }
 
     #[test]
-    fn an_erased_or_nameless_slot_is_empty() {
+    fn a_nameless_slot_is_empty_only_without_a_frequency() {
         let none = SlotNames::default();
         let links = Links {
             contacts: &none,
@@ -446,5 +492,8 @@ mod tests {
         };
         assert!(decode(&[0xffu8; RECORD], &links).is_none());
         assert!(decode(&[0u8; RECORD], &links).is_none());
+        let mut record = [0u8; RECORD];
+        put_hz(&mut record, RX_FREQ_AT, 145_500_000);
+        assert!(decode(&record, &links).is_some());
     }
 }

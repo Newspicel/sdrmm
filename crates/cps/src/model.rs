@@ -5,6 +5,12 @@ use crate::{CpsError, Image, Region, SerialLink};
 pub trait RadioSession: Send {
     fn identify(&mut self) -> Result<RadioIdent, CpsError>;
     fn block_size(&self) -> u32;
+    /// The memory erased by a write to its first block. Changing any of it means sending all of
+    /// it, first block first.
+    fn erase_unit(&self, addr: u32) -> Option<Region> {
+        let _ = addr;
+        None
+    }
     fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError>;
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), CpsError>;
     fn finish(&mut self) -> Result<(), CpsError>;
