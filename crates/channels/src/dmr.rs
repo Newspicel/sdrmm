@@ -126,6 +126,7 @@ const CSBK_CALL_ALERT_ACK: u8 = 0x20;
 const CSBK_RADIO_CHECK: u8 = 0x24;
 
 const LC_BITS: usize = 72;
+const FLCO_DATA_TERMINATOR: u8 = 48;
 const VOCODER_FRAME_BITS: usize = HALF_RATE_SOFT_BITS;
 const VOCODER_FRAMES_PER_BURST: usize = 3;
 const VOICE_FOLLOWERS: u8 = 5;
@@ -509,6 +510,16 @@ impl Decoder {
     fn burst(&mut self, voice: bool, slot: Option<u8>, cach: bool, out: &mut ChannelOutputs) {
         if voice {
             self.window.soft_bits(0, BURST_SYMBOLS, &mut self.coded);
+            if mirrored_data(&self.coded) {
+                self.turn_polarity();
+                let slot = if cach {
+                    self.cach_at(BURST_SYMBOLS, out)
+                } else {
+                    slot
+                };
+                self.burst(false, slot, cach, out);
+                return;
+            }
             let index = slot_index(slot).unwrap_or(0);
             self.hear_voice(slot, cach);
             self.voice_payload(index, slot, 0, out);
@@ -545,6 +556,16 @@ impl Decoder {
             _ => {}
         }
         self.emit(&frame, out);
+    }
+
+    /// Reads a mirrored signal upright from here on, forgetting what the wrong polarity began.
+    fn turn_polarity(&mut self) {
+        self.window.invert();
+        self.short_lc.payload.clear();
+        for index in 0..self.slots.len() {
+            self.drop_embedded(index);
+            self.cancel_followers(index);
+        }
     }
 
     /// The slot a burst's voice call is tracked on: one the burst names and the filter hears, or
@@ -1075,6 +1096,11 @@ impl Decoder {
                 frame.opcode = Some(format!("Motorola {}", talker_alias_opcode(alias_flco)));
                 frame.talker_alias = self.slots[index].talker_alias.update(alias_flco, lc);
             }
+            (0, FLCO_DATA_TERMINATOR) => {
+                frame.opcode = Some("data terminator".to_owned());
+                frame.destination = Some(field_msb(lc, 16, 24));
+                frame.source = Some(field_msb(lc, 40, 24));
+            }
             (0, 8) => {
                 frame.opcode = Some("GPS Info".to_owned());
                 decode_gps_info(&mut frame, lc);
@@ -1240,6 +1266,22 @@ fn follower_index(slot: Option<u8>, cach: bool) -> Option<usize> {
 /// The slot type: Golay (20,8) split around the sync, decoded soft.
 fn slot_type(coded: &[Soft]) -> Option<(u32, u32)> {
     CyclicCode::GOLAY_20_8.decode_soft(&split_word::<20>(coded, 98, 156)?)
+}
+
+/// Whether a burst under a voice sync is a data burst with its polarity turned: a voice sync is
+/// a data sync mirrored, and no voice comes this close to a BPTC codeword.
+fn mirrored_data(coded: &[Soft]) -> bool {
+    const MAX_REPAIRS: u32 = 12;
+    let upright = |at: usize| {
+        let soft = coded.get(at).copied().unwrap_or_default();
+        if at.is_multiple_of(2) { -soft } else { soft }
+    };
+    let burst: [Soft; BURST_BITS] = std::array::from_fn(upright);
+    let payload: [Soft; Bptc196::CODED_BITS] =
+        std::array::from_fn(|i| burst[if i < 98 { i } else { i + 68 }]);
+    slot_type(&burst)
+        .zip(Bptc196::decode_soft(&payload))
+        .is_some_and(|((_, slot), (_, errors))| slot + errors <= MAX_REPAIRS)
 }
 
 /// The EMB: QR (16,7) split around the embedded signalling, decoded soft.

@@ -1,0 +1,24 @@
+{
+  "global": {
+    "core:datatype": "cf32_le",
+    "core:version": "1.2.6",
+    "core:sample_rate": 48000.0,
+    "core:recorder": "SDRmm",
+    "core:hw": "SDR# IQ recording",
+    "core:description": "DMR simplex off air with its spectrum mirrored: a Motorola text from radio 22 to 21"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:frequency": 0.0,
+      "core:datetime": "2016-01-01T23:19:14Z"
+    }
+  ],
+  "annotations": [
+    {
+      "core:comment": "sigidwiki DMR.zip, CC BY-SA; source SHA-256 aeb32d7874979acfa31311f4095fba63a437e219559e1791f0fa7f7f21edf640; samples 1077600..1123200 at 48000 Hz",
+      "core:sample_count": 45600,
+      "core:sample_start": 0
+    }
+  ]
+}

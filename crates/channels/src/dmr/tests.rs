@@ -1952,6 +1952,21 @@ fn keyed_calls_decipher_every_superframe() {
 }
 
 #[test]
+fn a_mirrored_signal_decodes_like_an_upright_one() {
+    let call = tx::Call::default();
+    for iq in [
+        tx::transmission(&call, INPUT_RATE_HZ),
+        tx::simplex_transmission(&call, INPUT_RATE_HZ),
+    ] {
+        let mirrored: Vec<_> = iq.iter().map(Complex::conj).collect();
+        let (upright, _) = decode_audio(&iq);
+        let (turned, _) = decode_audio(&mirrored);
+        assert!(!upright.is_empty());
+        assert_eq!(turned, upright);
+    }
+}
+
+#[test]
 fn hytera_and_kirisun_calls_decipher_every_superframe() {
     for (cipher, key, name, key_id) in [
         (

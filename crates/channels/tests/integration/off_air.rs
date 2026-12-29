@@ -195,6 +195,25 @@ fn navtex_reads_a_navigational_warning_without_repair() {
 }
 
 #[test]
+fn dmr_reads_a_motorola_text_whose_spectrum_is_mirrored() {
+    let iq = cf32(include_bytes!(
+        "../../../../fixtures/dmr_mirrored_text_48k.sigmf-data"
+    ));
+    let heard = read::<DvFrame>(&decode(&iq, 48_000.0, &tuned("dmr")));
+    let [.., text, end] = &heard[..] else {
+        panic!("a text and its end expected: {heard:?}");
+    };
+    assert_eq!(
+        text.text.as_deref(),
+        Some("The quick brown fox jumps over the lazy dog. 1234567890.")
+    );
+    assert_eq!(end.kind, DvFrameKind::Terminator);
+    for frame in [text, end] {
+        assert_eq!((frame.source, frame.destination), (Some(22), Some(21)));
+    }
+}
+
+#[test]
 fn nxdn48_reads_a_call_and_its_talker_alias() {
     let iq = cf32(include_bytes!(
         "../../../../fixtures/nxdn48_offair_12k.sigmf-data"

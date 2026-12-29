@@ -65,6 +65,9 @@ pub fn invert_dibits(bits: &mut [bool]) {
 /// The dibits of the longest sync pattern a window anchors on, one of 64 bits.
 const LONGEST_ANCHOR: usize = 32;
 
+/// The sign bit of every dibit in a register of 32.
+const SIGN_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+
 pub struct DibitWindow {
     soft: VecDeque<f32>,
     register: u64,
@@ -74,6 +77,7 @@ pub struct DibitWindow {
     measured: Vec<f32>,
     pattern: Vec<u8>,
     soft_scratch: Vec<SoftBit>,
+    inverted: bool,
 }
 
 impl DibitWindow {
@@ -88,7 +92,20 @@ impl DibitWindow {
             measured: Vec::with_capacity(LONGEST_ANCHOR),
             pattern: Vec::with_capacity(LONGEST_ANCHOR),
             soft_scratch: Vec::with_capacity(DIBIT_BITS),
+            inverted: false,
         }
+    }
+
+    /// Reads the symbols held and those to come with the other polarity, for a signal whose
+    /// spectrum arrived mirrored. A reset keeps it.
+    pub fn invert(&mut self) {
+        self.inverted = !self.inverted;
+        self.register ^= SIGN_BITS;
+    }
+
+    fn upright(&self, symbol: f32) -> f32 {
+        let level = self.levels.correct(symbol);
+        if self.inverted { -level } else { level }
     }
 
     pub fn push(&mut self, symbol: f32) {
@@ -97,11 +114,15 @@ impl DibitWindow {
         }
         self.soft.push_back(symbol);
         self.levels.tick();
-        self.register =
-            self.register << 2 | u64::from(self.mapping.slice(self.levels.correct(symbol)));
+        self.register = self.register << 2 | u64::from(self.mapping.slice(self.upright(symbol)));
     }
 
     pub fn anchor(&mut self, pattern: u64, bits: u32) {
+        let pattern = if self.inverted {
+            pattern ^ SIGN_BITS
+        } else {
+            pattern
+        };
         self.measured.clear();
         self.pattern.clear();
         for i in 0..bits as usize / 2 {
@@ -135,7 +156,7 @@ impl DibitWindow {
 
     #[must_use]
     pub fn soft(&self, back: usize) -> f32 {
-        self.levels.correct(self.raw(back))
+        self.upright(self.raw(back))
     }
 
     fn raw(&self, back: usize) -> f32 {
@@ -210,6 +231,25 @@ mod tests {
         invert_dibits(&mut bits);
         assert_eq!(bits, [true, true, false, true]);
         assert_eq!(inverted(0b0111, 4), 0b1101);
+    }
+
+    #[test]
+    fn an_inverted_window_reads_mirrored_symbols_upright() {
+        let mapping = dibit_mapping();
+        let dibits = [0b01u8, 0b11, 0b00, 0b10];
+        let mut window = DibitWindow::new(8);
+        for &dibit in &dibits[..2] {
+            window.push(0.2 - mapping.levels()[usize::from(dibit)]);
+        }
+        window.invert();
+        for &dibit in &dibits[2..] {
+            window.push(0.2 - mapping.levels()[usize::from(dibit)]);
+        }
+        assert_eq!(window.sync_distance(0b0111_0010, 8), 0);
+        window.anchor(0b0111_0010, 8);
+        for (back, &dibit) in dibits.iter().rev().enumerate() {
+            assert!((window.soft(back) - mapping.levels()[usize::from(dibit)]).abs() < 1e-3);
+        }
     }
 
     #[test]

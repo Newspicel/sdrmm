@@ -57,6 +57,7 @@ a SigMF pair; `cargo xtask replay` runs a channel over it.
 | `dmr_call_48k` | 48 k | `dmr` @ 0 Hz | colour code 1, group call, radio ID 12345678 to talkgroup 12345678 |
 | `dmr_tier3_control_48k` | 48 k | `dmr` @ 0 Hz | colour code 10 Capacity Max control channel, grants for logical channels 22 (slot 2) and 42 (slot 1) between radios 9995 and 9999 |
 | `dmr_capacity_plus_48k` | 48 k | `dmr` @ 0 Hz | colour code 5 Capacity Plus rest channel, a talkgroup 101 call handed from timeslot 1 to timeslot 2 and the rest channel moving 4 → 3 with it |
+| `dmr_mirrored_text_48k` | 48 k | `dmr` @ 0 Hz, spectrum mirrored | Motorola text from radio 22 to 21, colour code 13 |
 | `freedv_1600_8k` | 8 k | `freedv` @ 0 Hz, USB | FreeDV 1600 sync and decoded Codec2 speech |
 | `ais_position_pre_cpm_240k` | 240 k | `ais` @ +25 kHz | MMSI 211234560 at 53.5413, 9.9846 |
 | `nxdn_addressed_48k` | 48 k | `nxdn` @ 0 Hz | RAN 17, radio 12345 to talkgroup 234 via FACCH/SACCH |
@@ -543,7 +544,8 @@ SigMF annotation pins its source SHA-256.
   `aprs_offair_24k` (`APRS_IQ_145070kHz_IQ.zip`, 145.070 MHz), `vdl2_offair_48k`
   (`VDL-M2_IQ.zip`, quadrature negated, as dumpvdl2 needs; dumpvdl2 decodes the same HB-IJW
   downlink), `hfdl_offair_12k` (`Skip.land_2024-11-05T21_18_09Z_21931.00_iq.wav.zip`; dumphfdl
-  gives the same squitter fields), `nxdn48_offair_12k` (`NXDN_IQ.zip`) and `psk31_offair_1k`
+  gives the same squitter fields), `nxdn48_offair_12k` (`NXDN_IQ.zip`),
+  `dmr_mirrored_text_48k` (`DMR.zip`) and `psk31_offair_1k`
   (`Multiple_BPSK-31.mp3`, an MP3 of USB audio, tone shifted to 0 Hz).
 - GopherTrunk (Apache-2.0, commit `5454622771dc`), unchanged but for `cf32_le`:
   `nxdn96_offair_48k` (`nxdn96_rdch_voice_447100_15oct_48k.cs16`) and
