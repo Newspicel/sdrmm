@@ -45,7 +45,7 @@ const SECOND_SLOT: Field = Field::new(0, 1, 1);
 const OWN_ID_ENABLED: Field = Field::new(0, 3, 1);
 const TX_MODE: Field = Field::new(0, 4, 2);
 const ANALOGUE: Field = Field::new(0, 6, 1);
-const COLOUR_CODE: Field = Field::new(1, 4, 4);
+const COLOR_CODE: Field = Field::new(1, 4, 4);
 const HIGH_POWER: Field = Field::new(2, 6, 1);
 const FM_ADMIT: Field = Field::new(3, 3, 2);
 const DMR_ADMIT: Field = Field::new(3, 5, 2);
@@ -74,7 +74,7 @@ const TONE_CTCSS: u16 = 1;
 const TONE_DCS_NORMAL: u16 = 2;
 const TONE_DCS_INVERTED: u16 = 3;
 
-/// A channel as the factory software creates it: colour code 1, 180 s time-out, tail tone on.
+/// A channel as the factory software creates it: color code 1, 180 s time-out, tail tone on.
 pub const FRESH: [u8; 0x30] = {
     let mut record = [0u8; 0x30];
     record[0x01] = 0x10;
@@ -239,7 +239,7 @@ fn decode_dmr(record: &[u8], links: &Links) -> (ChannelMode, Option<u32>) {
         slot => links.group_lists.name(usize::from(slot) - 1),
     };
     let dmr = DmrChannel {
-        color_code: COLOUR_CODE.get(record),
+        color_code: COLOR_CODE.get(record),
         time_slot: if SECOND_SLOT.is_set(record) {
             TimeSlot::Two
         } else {
@@ -289,6 +289,13 @@ pub fn encode(record: &mut [u8], channel: &Channel, targets: &Targets) {
     }
 }
 
+/// A channel that only receives never transmits, whatever its settings say.
+pub fn settle_direction(record: &mut [u8], rx_only: bool) {
+    if rx_only {
+        TX_MODE.set(record, RX_ONLY);
+    }
+}
+
 fn encode_fm(record: &mut [u8], fm: &FmChannel) {
     ANALOGUE.flag(record, true);
     NARROW.flag(record, fm.bandwidth == Bandwidth::Narrow);
@@ -305,7 +312,7 @@ fn encode_dmr(record: &mut [u8], dmr: &DmrChannel, targets: &Targets) {
         DMR_ADMIT.set(record, dmr_admit_raw(dmr.admit));
     }
     SECOND_SLOT.flag(record, dmr.time_slot == TimeSlot::Two);
-    COLOUR_CODE.set(record, dmr.color_code);
+    COLOR_CODE.set(record, dmr.color_code);
     set_u16_le(record, CONTACT_AT, targets.contact.unwrap_or(ALL_CALL_SLOT));
     set_u8(
         record,

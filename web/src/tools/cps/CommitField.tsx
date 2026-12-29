@@ -10,6 +10,7 @@ export function CommitField({
   className = "w-28",
   secret = false,
   disabled = false,
+  placeholder,
 }: {
   label: string;
   value: string;
@@ -17,6 +18,7 @@ export function CommitField({
   className?: string;
   secret?: boolean;
   disabled?: boolean;
+  placeholder?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const commit = () => {
@@ -31,6 +33,7 @@ export function CommitField({
       type={secret ? "password" : "text"}
       autoComplete="off"
       aria-label={label}
+      placeholder={placeholder}
       value={draft ?? value}
       disabled={disabled}
       onChange={(event) => setDraft(event.target.value)}

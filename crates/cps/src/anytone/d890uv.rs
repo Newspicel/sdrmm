@@ -1,12 +1,14 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::LazyLock,
     time::Duration,
 };
 
 use sdrmm_wire::cps::{
     ChannelKind, Codeplug, CodeplugMeta, Contact, ContactKind, ConversionIssue, ConversionReport,
     FrequencyRange, GroupList, IssueScope, IssueSeverity, KeyKind, Power, RadioFeatures, RadioId,
-    RadioLimits, RadioModelDescriptor, ScanList, ScanRevert, ScanTarget, UsbMatch, Zone,
+    RadioLimits, RadioModelDescriptor, RadioSettingValue, RadioSettingValues, RadioSettingsSchema,
+    ScanList, ScanRevert, ScanTarget, UsbMatch, Zone,
 };
 
 use super::{
@@ -17,6 +19,7 @@ use super::{
         prepare, slot,
     },
     protocol::AnytoneSession,
+    settings::SETTINGS as RADIO_SETTINGS,
 };
 use crate::{
     CpsError, Image, RadioModel, RadioSession, Region, SerialLink,
@@ -27,6 +30,7 @@ use crate::{
     catalog::{Catalog, NameList, SlotNames, UniqueNames},
     convert::fit,
     model::Restart,
+    settings::{self, Extras, Lists, RowNames, Snapshot},
 };
 
 pub const MODEL_ID: &str = "anytone-d890uv";
@@ -53,11 +57,14 @@ const CONTACT_NAME_AT: usize = 0x0006;
 
 const STARTUP_ZONES_AT: usize = 0x00d7;
 const STARTUP_CHANNELS_AT: usize = 0x00d9;
+const STARTUP_LEN: u32 = 0x00e0;
 
 const NAME_UNITS: usize = 16;
 const NO_INDEX16: u16 = 0xffff;
 
 pub struct D890Uv;
+
+static SCHEMA: LazyLock<RadioSettingsSchema> = LazyLock::new(|| settings::schema(&RADIO_SETTINGS));
 
 #[must_use]
 pub fn limits() -> RadioLimits {
@@ -93,6 +100,7 @@ pub fn limits() -> RadioLimits {
         frequency_step_hz: 10,
         features: RadioFeatures {
             dual_zone_lists: false,
+            hidden_zones: true,
             per_channel_radio_id: true,
             scan_lists: true,
             group_lists: true,
@@ -123,7 +131,12 @@ impl RadioModel for D890Uv {
             needs_explicit_selection: true,
             transfer_bytes: self.transfer_bytes(),
             limits: limits(),
+            settings: SCHEMA.clone(),
         }
+    }
+
+    fn limits(&self) -> RadioLimits {
+        limits()
     }
 
     fn regions(&self) -> &'static [Region] {
@@ -131,7 +144,9 @@ impl RadioModel for D890Uv {
     }
 
     fn listed(&self, image: &Image) -> Vec<Region> {
-        layout::listed(image)
+        let mut regions = layout::listed(image);
+        regions.extend(settings::listed(&RADIO_SETTINGS, image));
+        regions
     }
 
     fn restart(&self) -> Option<Restart> {
@@ -146,30 +161,21 @@ impl RadioModel for D890Uv {
     }
 
     fn decode(&self, image: &Image) -> Result<Codeplug, CpsError> {
-        let mut codeplug = Codeplug::empty();
-        codeplug.meta = CodeplugMeta {
-            source_model: Some(MODEL_ID.to_owned()),
-            ..CodeplugMeta::default()
-        };
-        let radio_ids = decode_radio_ids(image, &mut codeplug);
-        let contacts = decode_contacts(image, &mut codeplug);
-        let group_lists = decode_group_lists(image, &contacts, &mut codeplug);
-        let (keys, key_slots) = keys::decode(image);
-        codeplug.keys = keys;
-        let links = channel::Links {
-            radio_ids,
-            contacts,
-            group_lists,
-            scan_lists: decode_scan_list_names(image, &mut codeplug),
-            keys: key_slots,
-        };
-        let channels = decode_channels(image, &links, &mut codeplug);
-        decode_zones(image, &channels, &mut codeplug);
-        link_scan_lists(image, &channels, &mut codeplug);
+        let (mut codeplug, lists) = read(image);
+        let mut held = settings::read(&RADIO_SETTINGS, image, &lists).into_settings();
+        let rows = settings::row_names(&RADIO_SETTINGS, image, &lists);
+        held.channels = channel_settings(image, &lists, &rows);
+        held.contacts = contact_settings(image, &lists, &rows);
+        if !held.is_empty() {
+            codeplug.radio_settings.insert(MODEL_ID.to_owned(), held);
+        }
         Ok(codeplug)
     }
 
     fn encode(&self, codeplug: &Codeplug, image: &mut Image) -> Result<ConversionReport, CpsError> {
+        let held_lists = read(image).1;
+        let held = settings::read(&RADIO_SETTINGS, image, &held_lists);
+        let held_rows = settings::row_names(&RADIO_SETTINGS, image, &held_lists);
         let (mut fitted, mut report) = fit(codeplug, MODEL_ID, &limits());
         let shared_tones = fitted
             .channels
@@ -180,7 +186,7 @@ impl RadioModel for D890Uv {
         report.after = fitted.counts();
         let catalog = Catalog::of(&fitted);
         encode_radio_ids(image, &fitted)?;
-        encode_contacts(image, &fitted)?;
+        encode_contacts(image, &fitted, &mut report.issues)?;
         encode_group_lists(image, &catalog, &fitted)?;
         encode_scan_lists(image, &catalog, &fitted)?;
         let keys = if fitted.keys.is_empty() {
@@ -193,10 +199,45 @@ impl RadioModel for D890Uv {
             default_radio_id: default_radio_id(&fitted, &catalog),
             keys: &keys,
         };
-        encode_channels(image, &targets, &fitted)?;
-        encode_zones(image, &catalog, &fitted)?;
+        let zone_sizes = encode_zones(image, &catalog, &fitted)?;
+        report
+            .issues
+            .extend(encode_settings(image, &catalog, &held, &fitted));
+        encode_channels(image, &targets, &held_rows, &fitted, &mut report.issues)?;
+        settle_startup(image, &zone_sizes)?;
         Ok(report)
     }
+}
+
+/// What is on the radio, and the slot each entry sits in.
+fn read(image: &Image) -> (Codeplug, Lists) {
+    let mut codeplug = Codeplug::empty();
+    codeplug.meta = CodeplugMeta {
+        source_model: Some(MODEL_ID.to_owned()),
+        ..CodeplugMeta::default()
+    };
+    let radio_ids = decode_radio_ids(image, &mut codeplug);
+    let contacts = decode_contacts(image, &mut codeplug);
+    let group_lists = decode_group_lists(image, &contacts, &mut codeplug);
+    let (keys, key_slots) = keys::decode(image);
+    codeplug.keys = keys;
+    let links = channel::Links {
+        radio_ids,
+        contacts,
+        group_lists,
+        scan_lists: decode_scan_list_names(image, &mut codeplug),
+        keys: key_slots,
+    };
+    let channels = decode_channels(image, &links, &mut codeplug);
+    let zones = decode_zones(image, &channels, &mut codeplug);
+    link_scan_lists(image, &channels, &mut codeplug);
+    let lists = Lists {
+        channels,
+        contacts: links.contacts,
+        zones,
+        scan_lists: links.scan_lists,
+    };
+    (codeplug, lists)
 }
 
 /// The radio stops at "Program Error" when it stands on an empty zone or on none at all.
@@ -234,10 +275,57 @@ fn settle_zones(codeplug: &mut Codeplug) -> Vec<ConversionIssue> {
                 .take(CHANNELS_PER_ZONE as usize)
                 .map(|channel| channel.name.clone())
                 .collect(),
-            channels_b: Vec::new(),
+            ..Zone::default()
         });
     }
     issues
+}
+
+fn contact_settings(
+    image: &Image,
+    lists: &Lists,
+    rows: &RowNames,
+) -> BTreeMap<String, RadioSettingValues> {
+    let says_something = |values: &RadioSettingValues| {
+        values
+            .values()
+            .any(|value| !matches!(value, RadioSettingValue::Text(text) if text.is_empty()))
+    };
+    CONTACTS
+        .records(image)
+        .filter_map(|(index, data)| {
+            let name = lists.contacts.name(index)?;
+            let values = settings::read_extras(RADIO_SETTINGS.contact, data, lists, rows);
+            says_something(&values).then_some((name, values))
+        })
+        .collect()
+}
+
+fn channel_settings(
+    image: &Image,
+    lists: &Lists,
+    rows: &RowNames,
+) -> BTreeMap<String, RadioSettingValues> {
+    CHANNELS
+        .records(image)
+        .filter_map(|(index, data)| {
+            let mut values = settings::read_extras(RADIO_SETTINGS.channel, data, lists, rows);
+            if channel::sends_as_it_hears(data) {
+                values.remove(channel::TX_COLOR_CODE_SETTING);
+            }
+            Some((lists.channels.name(index)?, values))
+        })
+        .collect()
+}
+
+fn encode_settings(
+    image: &mut Image,
+    catalog: &Catalog,
+    held: &Snapshot,
+    codeplug: &Codeplug,
+) -> Vec<ConversionIssue> {
+    let wanted = codeplug.radio_settings.get(MODEL_ID);
+    settings::write(&RADIO_SETTINGS, image, &Lists::of(catalog), held, wanted)
 }
 
 fn default_radio_id(codeplug: &Codeplug, catalog: &Catalog) -> u8 {
@@ -378,7 +466,18 @@ fn decode_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
 }
 
 /// City, country and the like belong to the number, so they follow it to its new slot.
-fn encode_contacts(image: &mut Image, codeplug: &Codeplug) -> Result<(), CpsError> {
+fn encode_contacts(
+    image: &mut Image,
+    codeplug: &Codeplug,
+    issues: &mut Vec<ConversionIssue>,
+) -> Result<(), CpsError> {
+    let wanted = codeplug.radio_settings.get(MODEL_ID);
+    let extras = Extras {
+        fields: RADIO_SETTINGS.contact,
+        lists: &Lists::default(),
+        before: &RowNames::default(),
+        after: &RowNames::default(),
+    };
     let identity = |data: &[u8]| (get_u8(data, 0), get_bcd8_be(data, CONTACT_NUMBER_AT));
     let held: HashMap<(u8, u32), Vec<u8>> = CONTACTS
         .records(image)
@@ -399,6 +498,12 @@ fn encode_contacts(image: &mut Image, codeplug: &Codeplug) -> Result<(), CpsErro
         }
         set_bcd8_be(data, CONTACT_NUMBER_AT, contact.number);
         write_utf16(data, CONTACT_NAME_AT, &contact.name, NAME_UNITS);
+        issues.extend(settings::put_extras(
+            &extras,
+            data,
+            (IssueScope::Contact, &contact.name),
+            wanted.and_then(|wanted| wanted.contacts.get(&contact.name)),
+        ));
     })?;
     let lookup: Vec<u32> = codeplug
         .contacts
@@ -481,24 +586,37 @@ fn encode_group_lists(
     })
 }
 
-fn decode_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) {
+fn decode_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) -> SlotNames {
     let mut names = UniqueNames::default();
+    let mut slots = SlotNames::default();
+    let states = zone_states(image);
     for (index, name) in ZONE_NAMES.records(image) {
-        let members = ZONE_MEMBERS
-            .record(image, index as u32)
-            .map_or_default(|data| {
-                (0..CHANNELS_PER_ZONE)
-                    .map(|member| get_u16_le(data, member as usize * 2))
-                    .filter(|member| *member != NO_INDEX16)
-                    .map(|member| channels.link(usize::from(member), "channel"))
-                    .collect()
-            });
+        let members: Vec<String> =
+            ZONE_MEMBERS
+                .record(image, index as u32)
+                .map_or_default(|data| {
+                    (0..CHANNELS_PER_ZONE)
+                        .map(|member| get_u16_le(data, member as usize * 2))
+                        .filter(|member| *member != NO_INDEX16)
+                        .map(|member| channels.link(usize::from(member), "channel"))
+                        .collect()
+                });
+        let name = names.claim(&read_utf16(name, 0, NAME_UNITS), "Zone", NAME_UNITS);
+        slots.remember(index, &name);
+        let state = states.get(&name).copied().unwrap_or_default();
+        let [current_a, current_b] = state
+            .selected
+            .map(|at| members.get(usize::from(at?)).cloned());
         codeplug.zones.push(Zone {
-            name: names.claim(&read_utf16(name, 0, NAME_UNITS), "Zone", NAME_UNITS),
+            name,
             channels_a: members,
             channels_b: Vec::new(),
+            current_a,
+            current_b,
+            hidden: Some(state.hidden),
         });
     }
+    slots
 }
 
 /// What the radio keeps about a zone besides its list.
@@ -528,7 +646,23 @@ fn zone_states(image: &Image) -> HashMap<String, ZoneState> {
         .collect()
 }
 
-fn encode_zones(image: &mut Image, catalog: &Catalog, codeplug: &Codeplug) -> Result<(), CpsError> {
+/// Where a channel sits in its zone, at the held place if the zone lists it twice.
+fn position_of(members: &[u16], channel: u32, held: Option<u16>) -> Option<u16> {
+    let at = |position: &u16| {
+        members
+            .get(usize::from(*position))
+            .is_some_and(|member| u32::from(*member) == channel)
+    };
+    held.filter(at)
+        .or_else(|| (0..members.len() as u16).find(at))
+}
+
+/// Tells how many channels each zone got.
+fn encode_zones(
+    image: &mut Image,
+    catalog: &Catalog,
+    codeplug: &Codeplug,
+) -> Result<Vec<u16>, CpsError> {
     let states = zone_states(image);
     ZONE_NAMES.fill(image, &codeplug.zones, |_, data, zone| {
         prepare(data);
@@ -554,23 +688,37 @@ fn encode_zones(image: &mut Image, catalog: &Catalog, codeplug: &Codeplug) -> Re
     let mut sizes = Vec::with_capacity(codeplug.zones.len());
     for (index, zone) in codeplug.zones.iter().enumerate() {
         let state = states.get(&zone.name).copied().unwrap_or_default();
-        let size = members(zone).len() as u16;
+        let members = members(zone);
+        let size = members.len() as u16;
         sizes.push(size);
+        let current = [&zone.current_a, &zone.current_b];
         for (side, table) in ZONE_SELECTED.into_iter().enumerate() {
             let fallback = (side as u16).min(size.saturating_sub(1));
-            let selected = state.selected[side].filter(|at| *at < size);
+            let held = state.selected[side].filter(|at| *at < size);
+            let wanted = current[side]
+                .as_deref()
+                .and_then(|name| catalog.channels.index_of(name));
+            let selected = match wanted {
+                Some(wanted) => position_of(&members, wanted, held),
+                None => held,
+            };
             let data = slot(image, table + index as u32 * 2, 2, 0)?;
             set_u16_le(data, 0, selected.unwrap_or(fallback));
         }
         let hidden = slot(image, ZONES_HIDDEN, 0x20, 0)?;
-        set_bit(hidden, index / 8, (index % 8) as u8, state.hidden);
+        set_bit(
+            hidden,
+            index / 8,
+            (index % 8) as u8,
+            zone.hidden.unwrap_or(state.hidden),
+        );
     }
-    settle_startup(image, &sizes)
+    Ok(sizes)
 }
 
 /// Keeps the zones and channels the radio starts on within what it now holds.
 fn settle_startup(image: &mut Image, zone_sizes: &[u16]) -> Result<(), CpsError> {
-    let settings = slot(image, SETTINGS.addr, SETTINGS.len, ERASED)?;
+    let settings = slot(image, SETTINGS.addr, STARTUP_LEN, ERASED)?;
     for side in 0..2 {
         let zone = get_u8(settings, STARTUP_ZONES_AT + side);
         let channel = get_u8(settings, STARTUP_CHANNELS_AT + side);
@@ -758,7 +906,7 @@ impl<'a> StoredChannels<'a> {
         };
         match self.records.get(&item.name).or_else(renamed) {
             Some(record) => data.copy_from_slice(record),
-            None => data.fill(0),
+            None => channel::start(data),
         }
     }
 }
@@ -766,11 +914,27 @@ impl<'a> StoredChannels<'a> {
 fn encode_channels(
     image: &mut Image,
     targets: &channel::Targets,
+    held_rows: &RowNames,
     codeplug: &Codeplug,
+    issues: &mut Vec<ConversionIssue>,
 ) -> Result<(), CpsError> {
     let stored = StoredChannels::of(image, codeplug);
+    let wanted = codeplug.radio_settings.get(MODEL_ID);
+    let lists = Lists::of(targets.catalog);
+    let extras = Extras {
+        fields: RADIO_SETTINGS.channel,
+        lists: &lists,
+        before: held_rows,
+        after: &settings::row_names(&RADIO_SETTINGS, image, &lists),
+    };
     CHANNELS.fill(image, &codeplug.channels, |index, data, item| {
         stored.restore(item, index, data);
         channel::encode(data, item, targets);
+        issues.extend(settings::put_extras(
+            &extras,
+            data,
+            (IssueScope::Channel, &item.name),
+            wanted.and_then(|wanted| wanted.channels.get(&item.name)),
+        ));
     })
 }

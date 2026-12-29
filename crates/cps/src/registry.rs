@@ -71,7 +71,9 @@ pub fn model(id: &str) -> Option<&'static dyn RadioModel> {
 
 #[cfg(test)]
 pub mod test_support {
-    use sdrmm_wire::cps::{ChannelKind, Power, RadioFeatures, RadioLimits, RadioModelDescriptor};
+    use sdrmm_wire::cps::{
+        ChannelKind, Power, RadioFeatures, RadioLimits, RadioModelDescriptor, RadioSettingsSchema,
+    };
 
     #[must_use]
     pub fn demo_descriptor() -> RadioModelDescriptor {
@@ -83,6 +85,7 @@ pub mod test_support {
             usb: Vec::new(),
             needs_explicit_selection: true,
             transfer_bytes: 0,
+            settings: RadioSettingsSchema::default(),
             limits: RadioLimits {
                 channels: 1,
                 contacts: 1,

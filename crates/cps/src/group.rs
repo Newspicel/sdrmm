@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use sdrmm_wire::cps::{ChannelMode, Codeplug, CodeplugMeta, Contact, ContactKind, RadioId};
 
-use crate::catalog::UniqueNames;
+use crate::{catalog::UniqueNames, settings};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
@@ -19,6 +19,7 @@ pub fn personal(shared: &Codeplug, owner: &Person, crew: &[Person]) -> Codeplug 
         source_model: shared.meta.source_model.clone(),
         ..CodeplugMeta::default()
     };
+    settings::drop_personal(&mut out);
     take_identity(&mut out, owner);
     forget_own_contact(&mut out, owner.dmr_id);
     add_crew(&mut out, owner, crew);

@@ -6,6 +6,7 @@ pub mod crew;
 pub mod discovery;
 pub mod group;
 pub mod image;
+pub mod letters;
 pub mod merge;
 pub mod model;
 pub mod operator;
@@ -13,6 +14,7 @@ pub mod programmer;
 pub mod radtel;
 pub mod registry;
 pub mod serial;
+pub mod settings;
 pub mod tones;
 pub mod transfer;
 

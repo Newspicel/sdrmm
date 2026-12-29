@@ -10748,6 +10748,7 @@ dependencies = [
 name = "sdrmm-cps"
 version = "0.0.0"
 dependencies = [
+ "encoding_rs",
  "sdrmm-serial",
  "sdrmm-wire",
  "serde_json",

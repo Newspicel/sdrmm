@@ -3,18 +3,21 @@ import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { BTN_SM, FIELD, TABLE_HEAD } from "../../components/controls";
 import { Select } from "../../components/Select";
-import type { Codeplug, KeyKind } from "../../lib/types";
+import type { Codeplug, KeyKind, RadioModelDescriptor } from "../../lib/types";
 import { CommitField } from "./CommitField";
 import { KEY_KINDS, keyInUse, parseKey, parseWhole, withKey } from "./edit";
+import { renamed } from "./entries";
 
 const MAX_KEY_ID = 255;
 const CELL = "px-2 py-1 align-middle font-mono text-xs tabular-nums";
 
 export function KeysView({
   codeplug,
+  models,
   onSave,
 }: {
   codeplug: Codeplug;
+  models: readonly RadioModelDescriptor[];
   onSave: (codeplug: Codeplug) => void;
 }) {
   const [shown, setShown] = useState(false);
@@ -38,7 +41,18 @@ export function KeysView({
       <tbody>
         {keys.map((key, index) => (
           <tr key={key.name} className="border-t border-line">
-            <td className={`${CELL} text-ink`}>{key.name}</td>
+            <td className={CELL}>
+              <CommitField
+                label={`Name of ${key.name}`}
+                value={key.name}
+                onCommit={(text) => {
+                  const next = renamed(codeplug, models, "keys", index, text);
+                  if (next !== null) {
+                    onSave(next);
+                  }
+                }}
+              />
+            </td>
             <td className={CELL}>{KEY_KINDS.find((kind) => kind.value === key.kind)?.label}</td>
             <td className={CELL}>
               <CommitField

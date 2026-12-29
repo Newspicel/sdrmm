@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::codeplug::{ChannelKind, KeyKind, Power};
+use super::{
+    codeplug::{ChannelKind, KeyKind, Power},
+    settings::RadioSettingsSchema,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UsbMatch {
@@ -30,6 +33,7 @@ impl FrequencyRange {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RadioFeatures {
     pub dual_zone_lists: bool,
+    pub hidden_zones: bool,
     pub per_channel_radio_id: bool,
     pub scan_lists: bool,
     pub group_lists: bool,
@@ -105,6 +109,7 @@ pub struct RadioModelDescriptor {
     pub needs_explicit_selection: bool,
     pub transfer_bytes: u64,
     pub limits: RadioLimits,
+    pub settings: RadioSettingsSchema,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

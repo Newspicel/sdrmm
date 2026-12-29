@@ -10,7 +10,10 @@ use sdrmm_cps::{
     CpsError, Image, RadioModel, RadioSession, SerialLink, Transfer, TransferControl, WritePlan,
     models,
 };
-use sdrmm_wire::cps::{ChannelMode, Codeplug, Contact, ContactKind, EncryptionKey, KeyKind};
+use sdrmm_wire::cps::{
+    ChannelMode, Codeplug, Contact, ContactKind, EncryptionKey, KeyKind, RadioSettingValue,
+    RadioSettingValues, RadioSettings,
+};
 
 const FIXTURE: &[u8] = include_bytes!("../../../../fixtures/cps/anytone-d890uv.img");
 const UNIT: u32 = 0x4_0000;
@@ -213,12 +216,204 @@ fn a_new_channel_exists_for_the_radio_and_every_neighbour_survives() {
     codeplug.zones[0].channels_a.push("Added".to_owned());
     let erased = radio.write(&codeplug);
     assert_eq!(erased, [0x0100_0000, 0x0200_0000, 0x0348_0000]);
-    assert_eq!(radio.decode(), codeplug);
+    let mut decoded = radio.decode();
+    assert!(settings(&mut decoded).channels.remove("Added").is_some());
+    assert_eq!(decoded, codeplug);
     assert_eq!(radio.block(NEIGHBOUR), Some([0x5a; BLOCK]));
     let directory = radio.block(0x0348_2a00).expect("the channel directory");
     assert_eq!(directory[..5], [0xff, 0xff, 0xff, 0xff, 0x0f]);
     let vfo = radio.block(0x0348_2bf0).expect("the end of it");
     assert_eq!(vfo[4], 0x03);
+}
+
+fn settings(codeplug: &mut Codeplug) -> &mut RadioSettings {
+    codeplug
+        .radio_settings
+        .get_mut("anytone-d890uv")
+        .expect("the settings of the radio")
+}
+
+fn row(cells: &[(&str, RadioSettingValue)]) -> RadioSettingValues {
+    cells
+        .iter()
+        .map(|(id, value)| ((*id).to_owned(), value.clone()))
+        .collect()
+}
+
+#[test]
+fn buttons_messages_and_stations_reach_the_radio() {
+    let radio = Radio::loaded();
+    let mut codeplug = radio.decode();
+    let text = |value: &str| RadioSettingValue::Text(value.to_owned());
+    let held = settings(&mut codeplug);
+    held.values
+        .insert("pf1_short".to_owned(), RadioSettingValue::Number(2));
+    held.tables.insert(
+        "messages".to_owned(),
+        (1..=21)
+            .map(|number| row(&[("text", text(&format!("On my way {number}")))]))
+            .collect(),
+    );
+    held.tables.insert(
+        "fm_stations".to_owned(),
+        vec![row(&[
+            ("name", text("Radio")),
+            ("frequency", RadioSettingValue::Number(100_100_000)),
+            ("scan", RadioSettingValue::Number(1)),
+        ])],
+    );
+    radio.write(&codeplug);
+    settings(&mut codeplug).values.insert(
+        "fm_station".to_owned(),
+        RadioSettingValue::Names(vec!["Radio".to_owned()]),
+    );
+    assert_eq!(radio.decode(), codeplug);
+    assert_eq!(radio.block(0x0350_0010).expect("the keys")[0], 2);
+    let chain = radio.block(0x0298_0000 + 20 * 16).expect("the last link");
+    assert_eq!(chain[2..4], [0xff, 20]);
+    let station = radio.block(0x0340_0000).expect("the station");
+    assert_eq!(station[..6], [0x01, 0x00, 0x10, 0x00, b'R', 0]);
+    let last = radio.block(0x0320_0000).expect("the second bank");
+    assert_eq!(last[..2], [b'O', 0]);
+}
+
+fn nxdn_contact(name: &str, number: i64, group: i64) -> RadioSettingValues {
+    row(&[
+        ("name", RadioSettingValue::Text(name.to_owned())),
+        ("number", RadioSettingValue::Number(number)),
+        ("type", RadioSettingValue::Number(group)),
+    ])
+}
+
+fn names(names: &[&str]) -> RadioSettingValue {
+    RadioSettingValue::Names(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+#[test]
+fn nxdn_contacts_are_found_by_number_and_stay_with_their_channel() {
+    let radio = Radio::loaded();
+    let mut codeplug = radio.decode();
+    let channel = codeplug.channels[0].name.clone();
+    let held = settings(&mut codeplug);
+    held.tables.insert(
+        "nxdn_contacts".to_owned(),
+        vec![
+            nxdn_contact("Leaving", 9, 0),
+            nxdn_contact("Local", 1234, 1),
+            nxdn_contact("Ann", 77, 0),
+        ],
+    );
+    held.tables.insert(
+        "nxdn_groups".to_owned(),
+        vec![row(&[
+            ("name", RadioSettingValue::Text("All".to_owned())),
+            ("contacts", names(&["Ann", "Local"])),
+        ])],
+    );
+    let extras = held.channels.entry(channel.clone()).or_default();
+    extras.insert("nx_contact".to_owned(), names(&["Ann"]));
+    extras.insert("nx_group".to_owned(), names(&["All"]));
+    radio.write(&codeplug);
+
+    let record = radio.block(0x1810_00c0).expect("the second contact");
+    assert_eq!(record[8..14], [1, 0, 0x00, 0x12, 0x34, 0]);
+    assert_eq!(radio.block(0x1808_0000).expect("the free ones")[0], 0xf8);
+    let sorted = radio.block(0x1818_0000).expect("the lookup");
+    assert_eq!(
+        sorted,
+        [0x12, 0, 0, 0, 0, 0, 0, 0, 0xee, 0, 0, 0, 2, 0, 0, 0]
+    );
+    let sorted = radio.block(0x1818_0010).expect("the lookup");
+    assert_eq!(sorted[..8], [0x69, 0x24, 0, 0, 1, 0, 0, 0]);
+    let group = radio.block(0x04b8_0000).expect("the group list");
+    assert_eq!(
+        group[..12],
+        [2, 0, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]
+    );
+    assert_eq!(
+        radio.block(0x0100_0060).expect("the channel")[0x0b..0x0e],
+        [0, 2, 0]
+    );
+
+    let mut codeplug = radio.decode();
+    let held = settings(&mut codeplug);
+    held.tables
+        .get_mut("nxdn_contacts")
+        .expect("contacts")
+        .remove(0);
+    held.channels.clear();
+    radio.write(&codeplug);
+    let mut decoded = radio.decode();
+    let extras = &settings(&mut decoded).channels[&channel];
+    assert_eq!(extras["nx_contact"], names(&["Ann"]));
+    assert_eq!(
+        radio.block(0x0100_0060).expect("the channel")[0x0b..0x0e],
+        [0, 1, 0]
+    );
+}
+
+#[test]
+fn a_whitelist_is_sorted_for_the_radio_and_keeps_the_order_it_was_given_in() {
+    let radio = Radio::loaded();
+    let mut codeplug = radio.decode();
+    let allowed = |number: i64, group: i64| {
+        row(&[
+            ("number", RadioSettingValue::Number(number)),
+            ("type", RadioSettingValue::Number(group)),
+        ])
+    };
+    settings(&mut codeplug).tables.insert(
+        "talkgroup_whitelist".to_owned(),
+        vec![allowed(262, 1), allowed(91, 1)],
+    );
+    radio.write(&codeplug);
+    assert_eq!(radio.decode(), codeplug);
+    let list = radio.block(0x04c8_0000).expect("the list");
+    assert_eq!(list, [0x23, 1, 0, 0, 1, 0, 0, 0, 0xc5, 4, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_zone_is_hidden_and_stands_on_the_channels_asked_for() {
+    let radio = Radio::loaded();
+    let mut codeplug = radio.decode();
+    let zone = &mut codeplug.zones[0];
+    let last = zone.channels_a.len() - 1;
+    zone.current_a = Some(zone.channels_a[last].clone());
+    zone.current_b = Some(zone.channels_a[1].clone());
+    zone.hidden = Some(true);
+    radio.write(&codeplug);
+    assert_eq!(radio.decode(), codeplug);
+    assert_eq!(
+        radio.block(0x0350_0400).expect("side A")[..2],
+        [last as u8, 0]
+    );
+    assert_eq!(radio.block(0x0350_0600).expect("side B")[..2], [1, 0]);
+    assert_eq!(radio.block(0x0348_2c20).expect("hidden")[0] & 1, 1);
+
+    let zone = &mut codeplug.zones[0];
+    (zone.current_a, zone.current_b, zone.hidden) = (None, None, None);
+    assert!(radio.write(&codeplug).is_empty());
+}
+
+#[test]
+fn where_a_contact_lives_goes_with_the_contact() {
+    let radio = Radio::loaded();
+    let mut codeplug = radio.decode();
+    codeplug.contacts.extend(contacts(2));
+    let place = row(&[("city", RadioSettingValue::Text("Wien".to_owned()))]);
+    settings(&mut codeplug)
+        .contacts
+        .insert("Person 2".to_owned(), place);
+    radio.write(&codeplug);
+    let mut codeplug = radio.decode();
+    codeplug
+        .contacts
+        .retain(|contact| contact.name != "Person 1");
+    settings(&mut codeplug).contacts.clear();
+    radio.write(&codeplug);
+    let mut decoded = radio.decode();
+    let place = &settings(&mut decoded).contacts["Person 2"];
+    assert_eq!(place["city"], RadioSettingValue::Text("Wien".to_owned()));
 }
 
 #[test]
@@ -250,10 +445,16 @@ fn removing_entries_closes_the_gap_and_keeps_every_link() {
     let gone = codeplug.channels.remove(0).name;
     for zone in &mut codeplug.zones {
         zone.channels_a.retain(|name| *name != gone);
+        for current in [&mut zone.current_a, &mut zone.current_b] {
+            if current.as_ref() == Some(&gone) {
+                current.clone_from(&zone.channels_a.first().cloned());
+            }
+        }
     }
     for list in &mut codeplug.scan_lists {
         list.channels.retain(|name| *name != gone);
     }
+    settings(&mut codeplug).channels.remove(&gone);
     radio.write(&codeplug);
     assert_eq!(radio.decode(), codeplug);
 }

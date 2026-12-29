@@ -12385,6 +12385,16 @@
               "$ref": "#/components/schemas/RadioId"
             }
           },
+          "radio_settings": {
+            "type": "object",
+            "description": "By radio model, since no two have the same settings.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RadioSettings"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "scan_lists": {
             "type": "array",
             "items": {
@@ -24911,6 +24921,7 @@
         "type": "object",
         "required": [
           "dual_zone_lists",
+          "hidden_zones",
           "per_channel_radio_id",
           "scan_lists",
           "group_lists",
@@ -24928,6 +24939,9 @@
             "type": "boolean"
           },
           "group_lists": {
+            "type": "boolean"
+          },
+          "hidden_zones": {
             "type": "boolean"
           },
           "named_radio_ids": {
@@ -25161,7 +25175,8 @@
           "usb",
           "needs_explicit_selection",
           "transfer_bytes",
-          "limits"
+          "limits",
+          "settings"
         ],
         "properties": {
           "family": {
@@ -25181,6 +25196,9 @@
           },
           "needs_explicit_selection": {
             "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/RadioSettingsSchema"
           },
           "transfer_bytes": {
             "type": "integer",
@@ -25224,6 +25242,417 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "RadioSettingField": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "properties": {
+          "help": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RadioSettingKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "Belongs to the person with the radio, so a group never shares it."
+          }
+        }
+      },
+      "RadioSettingKind": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The number of the option.",
+            "required": [
+              "options",
+              "type"
+            ],
+            "properties": {
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RadioSettingOption"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "choice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A whole number, shown with its last `decimals` digits behind the point.",
+            "required": [
+              "min",
+              "max",
+              "step",
+              "decimals",
+              "type"
+            ],
+            "properties": {
+              "decimals": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "max": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "min": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "step": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "number"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "min",
+              "max",
+              "type"
+            ],
+            "properties": {
+              "max": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "min": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "level"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Hertz, zero for none.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "frequency"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Any text, or only the `characters` listed.",
+            "required": [
+              "max_len",
+              "type"
+            ],
+            "properties": {
+              "characters": {
+                "type": "string"
+              },
+              "max_len": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The name of an entry, or the number of one of the `others`.",
+            "required": [
+              "list",
+              "others",
+              "type"
+            ],
+            "properties": {
+              "list": {
+                "$ref": "#/components/schemas/RadioSettingList"
+              },
+              "others": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RadioSettingOption"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "entry"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The names of rows of another table of the same radio.",
+            "required": [
+              "table",
+              "max",
+              "type"
+            ],
+            "properties": {
+              "max": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "table": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "rows"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a setting takes, and the value that stands for it."
+      },
+      "RadioSettingList": {
+        "type": "string",
+        "description": "The codeplug lists a setting can point into.",
+        "enum": [
+          "channels",
+          "contacts",
+          "zones",
+          "scan_lists"
+        ]
+      },
+      "RadioSettingOption": {
+        "type": "object",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RadioSettingSection": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "fields",
+          "tables"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingField"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingTable"
+            }
+          }
+        }
+      },
+      "RadioSettingTable": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "columns",
+          "max_rows"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingField"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "personal": {
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of rows that are always there. Empty lets rows come and go."
+          }
+        }
+      },
+      "RadioSettingValue": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "format": "int64"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "RadioSettings": {
+        "type": "object",
+        "description": "The settings of one radio model by the ids of its schema. What is missing stays as the radio\nhas it.",
+        "properties": {
+          "channels": {
+            "type": "object",
+            "description": "By channel name.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/RadioSettingValue"
+              },
+              "propertyNames": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "contacts": {
+            "type": "object",
+            "description": "By contact name.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/RadioSettingValue"
+              },
+              "propertyNames": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tables": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/RadioSettingValue"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RadioSettingValue"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RadioSettingsSchema": {
+        "type": "object",
+        "description": "Everything a radio model can be set to besides the lists every codeplug has.",
+        "required": [
+          "sections",
+          "channel"
+        ],
+        "properties": {
+          "channel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingField"
+            },
+            "description": "What each channel has on this model besides the shared channel fields."
+          },
+          "contact": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingField"
+            },
+            "description": "The same for each contact."
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadioSettingSection"
+            }
           }
         }
       },
@@ -33936,6 +34365,27 @@
             "items": {
               "type": "string"
             }
+          },
+          "current_a": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The channel side A stands on in this zone. Without one the radio keeps its own."
+          },
+          "current_b": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same for side B."
+          },
+          "hidden": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the radio leaves the zone out when it is turned through."
           },
           "name": {
             "type": "string"

@@ -127,21 +127,42 @@ const TABLES: [Table; 9] = [
 ];
 
 pub const ZONES_HIDDEN: u32 = 0x0348_2c20;
-pub const SETTINGS: Region = Region::fixed("settings", 0x0350_0000, 0x800);
+pub const SETTINGS: Region = Region::fixed("settings", 0x0350_0000, 0x2600);
 pub const ZONE_SELECTED: [u32; 2] = [0x0350_0400, 0x0350_0600];
 pub const DEFAULT_RADIO_ID: Region = Region::fixed("default radio ID", 0x0368_4000, 0x40);
 const CONTACT_ORDER: u32 = 0x0390_0000;
 const CONTACT_LOOKUP: u32 = 0x03f0_0000;
 
 /// What says which records to read, and the settings read whole.
-pub static REGIONS: [Region; 6] = [
-    Region::fixed("directory", 0x0348_2a00, 0x280),
-    Region::fixed("directory", 0x0370_1510, 0x20),
+pub static REGIONS: [Region; 23] = [
+    Region::fixed("signalling", 0x0348_0000, 0x3600),
+    Region::fixed("hot keys", 0x0370_0000, 0x1600),
     Region::fixed("directory", 0x0398_0000, 0x4f0),
     Region::fixed("directory", 0x0358_5600, 0x40),
     SETTINGS,
     DEFAULT_RADIO_ID,
+    Region::fixed("VFO", 0x01f8_1000, 0x100),
+    Region::fixed("roaming", 0x0208_0000, 0x7000),
+    Region::fixed("message directory", 0x0298_0000, 0x880),
+    Region::fixed("FM radio", 0x0340_0000, 0x2060),
+    Region::fixed("analogue contacts", 0x0380_0000, 0x3000),
+    Region::fixed("airband", 0x0388_0000, 0x8800),
+    Region::fixed("encryption codes", 0x0358_5000, 0x140),
+    Region::fixed("QDC1200 directory", 0x0498_0000, 0x180),
+    Region::fixed("QDC1200 contacts", 0x04a0_0000, 0x2000),
+    Region::fixed("satellites", 0x04a8_0000, 0x3200),
+    Region::fixed("NXDN", 0x04b0_0000, 0x1080),
+    Region::fixed("directory", 0x04ba_0000, 0x20),
+    Region::fixed("whitelist", 0x04c8_0000, 0x1f40),
+    Region::fixed("whitelist", 0x04c8_2000, 0x1f40),
+    Region::fixed("NXDN directory", 0x1800_0000, 0x0fa0),
+    Region::fixed("NXDN directory", 0x1808_0000, 0x80),
+    Region::fixed("NXDN directory", 0x1818_0000, 0x1f40),
 ];
+
+const MESSAGES: u32 = 0x0318_0000;
+const MESSAGE_BANKS: u32 = 5;
+const MESSAGE_BANK_BYTES: u32 = 0x2800;
 
 impl Table {
     #[must_use]
@@ -251,6 +272,10 @@ pub fn listed(image: &Image) -> Vec<Region> {
         .into_iter()
         .flat_map(|table| table.spans(image))
         .collect();
+    regions.extend((0..MESSAGE_BANKS).map(|bank| {
+        let addr = MESSAGES + bank * BETWEEN_BANKS;
+        Region::fixed("messages", addr, MESSAGE_BANK_BYTES)
+    }));
     regions.push(Region::fixed(
         "contact order",
         CONTACT_ORDER,

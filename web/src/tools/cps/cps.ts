@@ -1,11 +1,5 @@
 import type {
-  Codeplug,
   CodeplugChannel,
-  CodeplugContact,
-  CodeplugGroupList,
-  CodeplugKey,
-  CodeplugRadioId,
-  CodeplugScanList,
   CodeplugZone,
   ConversionIssue,
   ConversionReport,
@@ -15,28 +9,6 @@ import type {
   RadioModelDescriptor,
   Tone,
 } from "../../lib/types";
-
-export interface CodeplugLists {
-  channels: CodeplugChannel[];
-  contacts: CodeplugContact[];
-  groupLists: CodeplugGroupList[];
-  zones: CodeplugZone[];
-  scanLists: CodeplugScanList[];
-  radioIds: CodeplugRadioId[];
-  keys: CodeplugKey[];
-}
-
-export function lists(codeplug: Codeplug): CodeplugLists {
-  return {
-    channels: codeplug.channels ?? [],
-    contacts: codeplug.contacts ?? [],
-    groupLists: codeplug.group_lists ?? [],
-    zones: codeplug.zones ?? [],
-    scanLists: codeplug.scan_lists ?? [],
-    radioIds: codeplug.radio_ids ?? [],
-    keys: codeplug.keys ?? [],
-  };
-}
 
 export function zoneChannels(zone: CodeplugZone): string[] {
   return [...(zone.channels_a ?? []), ...(zone.channels_b ?? [])];

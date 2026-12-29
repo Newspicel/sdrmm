@@ -2,36 +2,45 @@ import { useState } from "react";
 import { Button } from "../../components/BaseControls";
 import { TABLE_CELL, TABLE_HEAD } from "../../components/controls";
 import { Segmented } from "../../components/Segmented";
-import type { Codeplug, CodeplugChannel } from "../../lib/types";
+import type { Codeplug, CodeplugChannel, RadioModelDescriptor } from "../../lib/types";
 import { ChannelEditor } from "./ChannelEditor";
 import { ContactsView } from "./ContactsView";
-import { channelDetail, channelKind, formatMhz, formatShift, lists, zoneChannels } from "./cps";
-import { withChannel } from "./edit";
+import { channelDetail, channelKind, formatMhz, formatShift } from "./cps";
 import { KeysView } from "./KeysView";
+import { type MemberList, MembersView } from "./MembersView";
+import { RadioIdsView } from "./RadioIdsView";
+import { SettingsView } from "./SettingsView";
 
-type Section = "channels" | "zones" | "contacts" | "groups" | "scans" | "ids" | "keys";
+type Section = "channels" | "contacts" | "ids" | "keys" | "settings" | MemberList;
 
 const SECTIONS = [
   { value: "channels", label: "Channels" },
   { value: "zones", label: "Zones" },
   { value: "contacts", label: "Contacts" },
-  { value: "groups", label: "Group lists" },
-  { value: "scans", label: "Scan lists" },
+  { value: "group_lists", label: "Group lists" },
+  { value: "scan_lists", label: "Scan lists" },
   { value: "ids", label: "Radio IDs" },
   { value: "keys", label: "Keys" },
+  { value: "settings", label: "Settings" },
 ] as const;
+
+const SCROLL = "min-h-0 flex-1 overflow-auto rounded-control border border-line";
 
 export function CodeplugView({
   codeplug,
+  models,
+  modelId,
   onSave,
 }: {
   codeplug: Codeplug;
+  models: readonly RadioModelDescriptor[];
+  /** The radio the codeplug is for, unless it is anyone's. */
+  modelId: string | null | undefined;
   onSave: (codeplug: Codeplug) => void;
 }) {
   const [section, setSection] = useState<Section>("channels");
   const [picked, setPicked] = useState(0);
-  const parts = lists(codeplug);
-  const channel = parts.channels[picked];
+  const shared = { codeplug, models, onSave };
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <Segmented
@@ -40,59 +49,29 @@ export function CodeplugView({
         options={SECTIONS.map((entry) => ({ ...entry }))}
         onChange={setSection}
       />
-      {section === "channels" && channel !== undefined && (
-        <ChannelEditor
-          codeplug={codeplug}
-          channel={channel}
-          onChange={(change) => onSave(withChannel(codeplug, picked, change))}
-        />
+      {section === "channels" && (
+        <>
+          <ChannelEditor {...shared} modelId={modelId} index={picked} onPick={setPicked} />
+          <div className={SCROLL}>
+            <Channels channels={codeplug.channels ?? []} picked={picked} onPick={setPicked} />
+          </div>
+        </>
       )}
-      {section === "contacts" ? (
-        <ContactsView codeplug={codeplug} onSave={onSave} />
-      ) : (
-        <div className="min-h-0 flex-1 overflow-auto rounded-control border border-line">
-          {section === "channels" && (
-            <Channels channels={parts.channels} picked={picked} onPick={setPicked} />
-          )}
-          {section === "keys" && <KeysView codeplug={codeplug} onSave={onSave} />}
-          {section === "zones" && (
-            <Members
-              head={["Zone", "Channels"]}
-              rows={parts.zones.map((zone) => [zone.name, zoneChannels(zone)])}
-            />
-          )}
-          {section === "groups" && (
-            <Members
-              head={["Group list", "Contacts"]}
-              rows={parts.groupLists.map((list) => [list.name, list.contacts ?? []])}
-            />
-          )}
-          {section === "scans" && (
-            <Members
-              head={["Scan list", "Channels"]}
-              rows={parts.scanLists.map((list) => [list.name, list.channels ?? []])}
-            />
-          )}
-          {section === "ids" && (
-            <table className="w-full border-collapse">
-              <thead className="sticky top-0 bg-panel-3">
-                <tr>
-                  <th className={TABLE_HEAD}>Name</th>
-                  <th className={TABLE_HEAD}>DMR ID</th>
-                </tr>
-              </thead>
-              <tbody>
-                {parts.radioIds.map((id) => (
-                  <tr key={id.name} className="border-t border-line">
-                    <td className={TABLE_CELL}>{id.name}</td>
-                    <td className={TABLE_CELL}>{id.number}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+      {(section === "zones" || section === "group_lists" || section === "scan_lists") && (
+        <MembersView key={section} {...shared} modelId={modelId} list={section} />
+      )}
+      {section === "contacts" && <ContactsView {...shared} modelId={modelId} />}
+      {section === "ids" && (
+        <div className={SCROLL}>
+          <RadioIdsView {...shared} />
         </div>
       )}
+      {section === "keys" && (
+        <div className={SCROLL}>
+          <KeysView {...shared} />
+        </div>
+      )}
+      {section === "settings" && <SettingsView {...shared} modelId={modelId} />}
     </div>
   );
 }
@@ -142,29 +121,6 @@ function Channels({
             <td className={`${TABLE_CELL} text-ink-dim`}>{channel.power ?? "mid"}</td>
             <td className={`${TABLE_CELL} text-ink-dim`}>{channelDetail(channel)}</td>
             <td className={`${TABLE_CELL} text-ink-dim`}>{channel.scan_list ?? "-"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function Members({ head, rows }: { head: [string, string]; rows: [string, string[]][] }) {
-  return (
-    <table className="w-full border-collapse">
-      <thead className="sticky top-0 bg-panel-3">
-        <tr>
-          <th className={TABLE_HEAD}>{head[0]}</th>
-          <th className={TABLE_HEAD}>{head[1]}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map(([name, members]) => (
-          <tr key={name} className="border-t border-line">
-            <td className={`${TABLE_CELL} whitespace-nowrap text-ink`}>{name}</td>
-            <td className={`${TABLE_CELL} text-ink-dim`} title={members.join(", ")}>
-              {members.length === 0 ? "-" : `${members.length} · ${members.join(", ")}`}
-            </td>
           </tr>
         ))}
       </tbody>

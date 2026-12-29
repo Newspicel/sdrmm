@@ -1,7 +1,7 @@
 use super::segments::SEGMENTS;
 use crate::{
     CpsError, Image,
-    bits::{read_ascii, write_ascii},
+    letters::{Letters, read_gbk, write_gbk},
 };
 
 pub const ERASED: u8 = 0xff;
@@ -91,7 +91,7 @@ pub fn vacate(_: usize, record: &mut [u8]) {
 }
 
 pub fn text(record: &[u8], at: usize, len: usize) -> String {
-    read_ascii(record, at, len, ERASED)
+    read_gbk(record, at, len, ERASED)
 }
 
 pub fn put_text(record: &mut [u8], at: usize, len: usize, value: &str) {
@@ -99,9 +99,11 @@ pub fn put_text(record: &mut [u8], at: usize, len: usize, value: &str) {
         return;
     }
     if let Some(field) = record.get_mut(at..at + len) {
-        field.fill(ERASED);
+        let known = Letters::Gbk.spell(value, len);
+        if write_gbk(field, &known, ERASED).is_none() {
+            field.fill(ERASED);
+        }
     }
-    write_ascii(record, at, value, len, ERASED);
 }
 
 #[cfg(test)]

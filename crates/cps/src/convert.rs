@@ -2,10 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use sdrmm_wire::cps::{
     Channel, ChannelMode, Codeplug, ConversionIssue, ConversionReport, EncryptionKey, IssueScope,
-    IssueSeverity, RadioLimits, ScanTarget, Tone,
+    IssueSeverity, RadioLimits, RadioSettingList, ScanTarget, Tone,
 };
 
-use crate::catalog::{UniqueNames, shorten};
+use crate::{
+    catalog::UniqueNames,
+    letters::Letters,
+    settings::{self, Links},
+};
 
 #[derive(Default)]
 struct Issues(Vec<ConversionIssue>);
@@ -35,25 +39,6 @@ impl Renames {
     }
 }
 
-fn is_latin1(c: char) -> bool {
-    matches!(u32::from(c), 0x20..=0xfe)
-}
-
-fn storable(name: &str, max_len: usize, unicode: bool) -> String {
-    let short = shorten(name, max_len);
-    let kept = |c: char| (unicode || is_latin1(c)) && !c.is_whitespace();
-    if !short.chars().any(kept) {
-        return String::new();
-    }
-    if unicode {
-        return short.to_owned();
-    }
-    short
-        .chars()
-        .map(|c| if is_latin1(c) { c } else { '?' })
-        .collect()
-}
-
 fn kind_name(scope: IssueScope) -> &'static str {
     match scope {
         IssueScope::RadioId => "Radio ID",
@@ -70,16 +55,16 @@ fn kind_name(scope: IssueScope) -> &'static str {
 fn rename_all(
     names: &[String],
     max_len: u32,
-    unicode: bool,
+    letters: Letters,
     scope: IssueScope,
     issues: &mut Issues,
 ) -> (Vec<String>, Renames) {
     let max_len = max_len.max(1) as usize;
-    let mut unique = UniqueNames::default();
+    let mut unique = UniqueNames::spelled_in(letters);
     let mut mapped = Vec::with_capacity(names.len());
     let mut renames = HashMap::with_capacity(names.len());
     for name in names {
-        let claimed = unique.claim(&storable(name, max_len, unicode), kind_name(scope), max_len);
+        let claimed = unique.claim(&letters.spell(name, max_len), kind_name(scope), max_len);
         if &claimed != name {
             issues.push(
                 IssueSeverity::Adjusted,
@@ -186,6 +171,7 @@ pub fn fit(
     fit_zones(&mut out, limits, &renamed, &mut issues);
     fit_scan_lists(&mut out, limits, &renamed, &mut issues);
     fit_channels(&mut out, limits, &renamed, &mut issues);
+    link_settings(&mut out, &renamed);
 
     let report = ConversionReport {
         target_model: target_model.to_owned(),
@@ -204,6 +190,16 @@ struct Renamed {
     group_lists: Renames,
     scan_lists: Renames,
     channels: Renames,
+    zones: Renames,
+}
+
+fn link_settings(out: &mut Codeplug, renamed: &Renamed) {
+    let links = Links::default()
+        .with(RadioSettingList::Channels, &renamed.channels.0)
+        .with(RadioSettingList::Contacts, &renamed.contacts.0)
+        .with(RadioSettingList::Zones, &renamed.zones.0)
+        .with(RadioSettingList::ScanLists, &renamed.scan_lists.0);
+    settings::rename(out, &links);
 }
 
 fn drop_what_does_not_fit(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) {
@@ -272,53 +268,57 @@ fn retain_key(key: &EncryptionKey, limits: &RadioLimits, issues: &mut Issues) ->
 }
 
 fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) -> Renamed {
-    let unicode = limits.features.unicode_names;
+    let letters = if limits.features.unicode_names {
+        Letters::Utf16
+    } else {
+        Letters::Gbk
+    };
     let (radio_id_names, radio_ids) = rename_all(
         &names_of(out.radio_ids.iter().map(|item| &item.name)),
         limits.radio_id_name_len,
-        unicode,
+        letters,
         IssueScope::RadioId,
         issues,
     );
     let (key_names, keys) = rename_all(
         &names_of(out.keys.iter().map(|item| &item.name)),
         limits.key_name_len,
-        unicode,
+        letters,
         IssueScope::Key,
         issues,
     );
     let (contact_names, contacts) = rename_all(
         &names_of(out.contacts.iter().map(|item| &item.name)),
         limits.contact_name_len,
-        unicode,
+        letters,
         IssueScope::Contact,
         issues,
     );
     let (group_names, group_lists) = rename_all(
         &names_of(out.group_lists.iter().map(|item| &item.name)),
         limits.group_list_name_len,
-        unicode,
+        letters,
         IssueScope::GroupList,
         issues,
     );
-    let (zone_names, _zones) = rename_all(
+    let (zone_names, zones) = rename_all(
         &names_of(out.zones.iter().map(|item| &item.name)),
         limits.zone_name_len,
-        unicode,
+        letters,
         IssueScope::Zone,
         issues,
     );
     let (scan_names, scan_lists) = rename_all(
         &names_of(out.scan_lists.iter().map(|item| &item.name)),
         limits.scan_list_name_len,
-        unicode,
+        letters,
         IssueScope::ScanList,
         issues,
     );
     let (channel_names, channels) = rename_all(
         &names_of(out.channels.iter().map(|item| &item.name)),
         limits.channel_name_len,
-        unicode,
+        letters,
         IssueScope::Channel,
         issues,
     );
@@ -359,6 +359,7 @@ fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issu
         group_lists,
         scan_lists,
         channels,
+        zones,
     }
 }
 
@@ -417,6 +418,21 @@ fn fit_zones(out: &mut Codeplug, limits: &RadioLimits, renamed: &Renamed, issues
             .filter_map(|name| renamed.channels.resolve(name).cloned())
             .take(limits.zone_channels as usize)
             .collect();
+        for current in [&mut zone.current_a, &mut zone.current_b] {
+            *current = current
+                .take()
+                .and_then(|name| renamed.channels.resolve(&name).cloned())
+                .filter(|name| zone.channels_a.contains(name) || zone.channels_b.contains(name));
+        }
+        if !limits.features.hidden_zones && zone.hidden.take() == Some(true) {
+            issues.push(
+                IssueSeverity::Dropped,
+                IssueScope::Zone,
+                &zone.name,
+                Some("hidden"),
+                "this radio cannot hide a zone".to_owned(),
+            );
+        }
         if zone.channels_a.len() != before {
             issues.push(
                 IssueSeverity::Dropped,
@@ -774,6 +790,7 @@ mod tests {
             frequency_step_hz: 1_000,
             features: RadioFeatures {
                 dual_zone_lists: false,
+                hidden_zones: false,
                 per_channel_radio_id: false,
                 scan_lists: true,
                 group_lists: true,
@@ -847,6 +864,8 @@ mod tests {
             name: "Vienna".to_owned(),
             channels_a: vec!["Vienna repeater".to_owned()],
             channels_b: vec!["Vienna simplex".to_owned()],
+            current_b: Some("Vienna simplex".to_owned()),
+            ..Zone::default()
         }];
         let (fitted, report) = fit(&source, "target", &narrow_limits());
         assert_eq!(fitted.channels[0].name, "Vienna");
@@ -856,6 +875,7 @@ mod tests {
             vec!["Vienna".to_owned(), "Vi (2)".to_owned()]
         );
         assert!(fitted.zones[0].channels_b.is_empty());
+        assert_eq!(fitted.zones[0].current_b.as_deref(), Some("Vi (2)"));
         assert!(fitted.channels.iter().all(|c| c.name.len() <= 6));
         assert!(report.adjusted() >= 2);
     }
@@ -868,6 +888,7 @@ mod tests {
             name: "Vienna".to_owned(),
             channels_a: vec!["Local".to_owned()],
             channels_b: Vec::new(),
+            ..Zone::default()
         }];
         let (fitted, _) = fit(&source, "target", &narrow_limits());
         assert_eq!(fitted.channels[0].name, "Local");
@@ -906,14 +927,8 @@ mod tests {
 
     #[test]
     fn names_outside_the_character_set_are_replaced_and_reported() {
-        assert_eq!(storable("Grüße", 16, false), "Grüße");
-        assert_eq!(storable("DB0ŁA", 16, false), "DB0?A");
-        assert_eq!(storable("Канал", 16, false), "");
-        assert_eq!(storable("\u{ff}", 16, false), "");
-        assert_eq!(storable("Канал", 16, true), "Канал");
-
         let mut source = Codeplug::empty();
-        source.channels = vec![fm("Канал", 145_600_000), fm("Город", 145_500_000)];
+        source.channels = vec![fm("ช่อง", 145_600_000), fm("เมือง", 145_500_000)];
         let (fitted, report) = fit(
             &source,
             "target",

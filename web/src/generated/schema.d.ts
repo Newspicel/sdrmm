@@ -3670,6 +3670,10 @@ export interface components {
             keys?: components["schemas"]["EncryptionKey"][];
             meta?: components["schemas"]["CodeplugMeta"];
             radio_ids?: components["schemas"]["RadioId"][];
+            /** @description By radio model, since no two have the same settings. */
+            radio_settings?: {
+                [key: string]: components["schemas"]["RadioSettings"];
+            };
             scan_lists?: components["schemas"]["ScanList"][];
             settings?: components["schemas"]["GeneralSettings"];
             /** Format: int32 */
@@ -6953,6 +6957,7 @@ export interface components {
             dcs_tones: boolean;
             dual_zone_lists: boolean;
             group_lists: boolean;
+            hidden_zones: boolean;
             named_radio_ids: boolean;
             per_channel_radio_id: boolean;
             receive_only: boolean;
@@ -7023,6 +7028,7 @@ export interface components {
             manufacturer: string;
             model: string;
             needs_explicit_selection: boolean;
+            settings: components["schemas"]["RadioSettingsSchema"];
             /** Format: int64 */
             transfer_bytes: number;
             usb: components["schemas"]["UsbMatch"][];
@@ -7039,6 +7045,120 @@ export interface components {
             id: number;
             name: string;
         };
+        RadioSettingField: {
+            help?: string;
+            id: string;
+            kind: components["schemas"]["RadioSettingKind"];
+            label: string;
+            /** @description Belongs to the person with the radio, so a group never shares it. */
+            personal?: boolean;
+        };
+        /** @description What a setting takes, and the value that stands for it. */
+        RadioSettingKind: {
+            options: components["schemas"]["RadioSettingOption"][];
+            /** @enum {string} */
+            type: "choice";
+        } | {
+            /** Format: int32 */
+            decimals: number;
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            min: number;
+            /** Format: int64 */
+            step: number;
+            /** @enum {string} */
+            type: "number";
+            unit?: string;
+        } | {
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            min: number;
+            /** @enum {string} */
+            type: "level";
+        } | {
+            /** @enum {string} */
+            type: "frequency";
+        } | {
+            characters?: string;
+            /** Format: int32 */
+            max_len: number;
+            /** @enum {string} */
+            type: "text";
+        } | {
+            list: components["schemas"]["RadioSettingList"];
+            others: components["schemas"]["RadioSettingOption"][];
+            /** @enum {string} */
+            type: "entry";
+        } | {
+            /** Format: int32 */
+            max: number;
+            table: string;
+            /** @enum {string} */
+            type: "rows";
+        };
+        /**
+         * @description The codeplug lists a setting can point into.
+         * @enum {string}
+         */
+        RadioSettingList: "channels" | "contacts" | "zones" | "scan_lists";
+        RadioSettingOption: {
+            label: string;
+            /** Format: int64 */
+            value: number;
+        };
+        /**
+         * @description The settings of one radio model by the ids of its schema. What is missing stays as the radio
+         *     has it.
+         */
+        RadioSettings: {
+            /** @description By channel name. */
+            channels?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["RadioSettingValue"];
+                };
+            };
+            /** @description By contact name. */
+            contacts?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["RadioSettingValue"];
+                };
+            };
+            tables?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["RadioSettingValue"];
+                }[];
+            };
+            values?: {
+                [key: string]: components["schemas"]["RadioSettingValue"];
+            };
+        };
+        RadioSettingSection: {
+            fields: components["schemas"]["RadioSettingField"][];
+            id: string;
+            label: string;
+            tables: components["schemas"]["RadioSettingTable"][];
+        };
+        /** @description Everything a radio model can be set to besides the lists every codeplug has. */
+        RadioSettingsSchema: {
+            /** @description What each channel has on this model besides the shared channel fields. */
+            channel: components["schemas"]["RadioSettingField"][];
+            /** @description The same for each contact. */
+            contact?: components["schemas"]["RadioSettingField"][];
+            sections: components["schemas"]["RadioSettingSection"][];
+        };
+        RadioSettingTable: {
+            columns: components["schemas"]["RadioSettingField"][];
+            id: string;
+            label: string;
+            /** Format: int32 */
+            max_rows: number;
+            personal?: boolean;
+            /** @description The names of rows that are always there. Empty lets rows come and go. */
+            rows?: string[];
+        };
+        RadioSettingValue: number | string | string[];
         /**
          * @description What the operator uses a radio for. Receive keeps a transmitter off it; Send runs no
          *     receive stream, so a half-duplex radio never has to stop listening for a burst.
@@ -9712,6 +9832,12 @@ export interface components {
         Zone: {
             channels_a?: string[];
             channels_b?: string[];
+            /** @description The channel side A stands on in this zone. Without one the radio keeps its own. */
+            current_a?: string | null;
+            /** @description The same for side B. */
+            current_b?: string | null;
+            /** @description Whether the radio leaves the zone out when it is turned through. */
+            hidden?: boolean | null;
             name: string;
         };
     };

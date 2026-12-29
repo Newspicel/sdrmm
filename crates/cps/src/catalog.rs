@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use sdrmm_wire::cps::Codeplug;
 
+use crate::letters::Letters;
+
 #[derive(Clone, Debug, Default)]
 pub struct NameList {
     names: Vec<String>,
@@ -47,7 +49,7 @@ impl NameList {
 }
 
 /// Names by the slot number a radio stores, which gaps keep apart from list positions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlotNames(Vec<Option<String>>);
 
 impl SlotNames {
@@ -61,6 +63,11 @@ impl SlotNames {
     #[must_use]
     pub fn name(&self, slot: usize) -> Option<String> {
         self.0.get(slot).cloned().flatten()
+    }
+
+    #[must_use]
+    pub fn slot(&self, name: &str) -> Option<usize> {
+        self.0.iter().position(|held| held.as_deref() == Some(name))
     }
 
     /// An empty slot gets a name no entry has, so `fit` reports the lost link.
@@ -95,27 +102,25 @@ impl Catalog {
     }
 }
 
-/// Cuts to `max` UTF-16 units, the length a radio counts; one Latin-1 byte is one unit too.
-#[must_use]
-pub fn shorten(name: &str, max: usize) -> &str {
-    let mut units = 0;
-    name.char_indices()
-        .find_map(|(at, c)| {
-            units += c.len_utf16();
-            (units > max).then_some(at)
-        })
-        .and_then(|end| name.get(..end))
-        .map_or(name, str::trim_end)
-}
-
 #[derive(Debug, Default)]
 pub struct UniqueNames {
+    letters: Letters,
     seen: HashMap<String, u32>,
 }
 
 impl UniqueNames {
+    #[must_use]
+    pub fn spelled_in(letters: Letters) -> Self {
+        Self {
+            letters,
+            ..Self::default()
+        }
+    }
+
     pub fn claim(&mut self, wanted: &str, fallback: &str, max: usize) -> String {
-        let base = shorten(if wanted.is_empty() { fallback } else { wanted }, max);
+        let base = self
+            .letters
+            .shorten(if wanted.is_empty() { fallback } else { wanted }, max);
         let mut count = self.seen.get(base).copied().unwrap_or(0);
         loop {
             count += 1;
@@ -124,7 +129,7 @@ impl UniqueNames {
             } else {
                 let suffix = format!(" ({count})");
                 let room = max.saturating_sub(suffix.len());
-                format!("{}{suffix}", shorten(base, room))
+                format!("{}{suffix}", self.letters.shorten(base, room))
             };
             if !self.seen.contains_key(&candidate) {
                 self.seen.insert(base.to_owned(), count);
@@ -189,12 +194,5 @@ mod tests {
         assert_eq!(claimed[11], "Vienna repe (12)");
         let distinct: std::collections::HashSet<_> = claimed.iter().collect();
         assert_eq!(distinct.len(), claimed.len());
-    }
-
-    #[test]
-    fn length_counts_the_units_a_radio_stores() {
-        assert_eq!(shorten("Grüße", 5), "Grüße");
-        assert_eq!(shorten("AB\u{1f4fb}", 3), "AB");
-        assert_eq!(shorten("AB\u{1f4fb}", 4), "AB\u{1f4fb}");
     }
 }

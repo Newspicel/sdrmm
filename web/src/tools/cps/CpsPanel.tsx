@@ -304,6 +304,8 @@ function CodeplugPane({
         <CodeplugView
           key={codeplug.data.id}
           codeplug={codeplug.data.codeplug}
+          models={models}
+          modelId={codeplug.data.model_id}
           onSave={(next) => save.mutate({ ...codeplug.data, codeplug: next })}
         />
       )}

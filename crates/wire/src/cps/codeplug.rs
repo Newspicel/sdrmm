@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::settings::RadioSettings;
+
 pub const CODEPLUG_VERSION: u32 = 1;
 
 pub const ALL_CALL_NUMBER: u32 = 0x00ff_ffff;
@@ -296,6 +298,15 @@ pub struct Zone {
     pub channels_a: Vec<String>,
     #[serde(default)]
     pub channels_b: Vec<String>,
+    /// The channel side A stands on in this zone. Without one the radio keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_a: Option<String>,
+    /// The same for side B.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_b: Option<String>,
+    /// Whether the radio leaves the zone out when it is turned through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -381,6 +392,9 @@ pub struct Codeplug {
     pub keys: Vec<EncryptionKey>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
+    /// By radio model, since no two have the same settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub radio_settings: BTreeMap<String, RadioSettings>,
 }
 
 impl Codeplug {

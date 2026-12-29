@@ -1,9 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::LazyLock,
+};
 
 use sdrmm_wire::cps::{
     ALL_CALL_NUMBER, Channel, ChannelKind, ChannelMode, Codeplug, CodeplugMeta, Contact,
     ContactKind, ConversionIssue, ConversionReport, FrequencyRange, IssueScope, IssueSeverity,
-    KeyKind, Power, RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor, UsbMatch,
+    KeyKind, Power, RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor, RadioSettingValues,
+    RadioSettingsSchema, UsbMatch,
 };
 
 use super::{
@@ -13,11 +17,14 @@ use super::{
     protocol::Rt4DSession,
     records::{self, GROUP_LIST_MEMBERS, Listing, NAME_LEN, ZONE_MEMBERS},
     segments::SEGMENTS,
+    settings::SETTINGS as RADIO_SETTINGS,
 };
 use crate::{
     CpsError, Image, RadioModel, RadioSession, Region, SerialLink,
     catalog::{Catalog, NameList, SlotNames, UniqueNames},
     convert::fit,
+    letters::Letters,
+    settings::{self, Extras, Lists, RowNames, Snapshot},
 };
 
 pub const MODEL_ID: &str = "radtel-rt4d";
@@ -29,6 +36,8 @@ const CABLE: UsbMatch = UsbMatch {
 };
 
 pub struct Rt4D;
+
+static SCHEMA: LazyLock<RadioSettingsSchema> = LazyLock::new(|| settings::schema(&RADIO_SETTINGS));
 
 #[must_use]
 pub fn limits() -> RadioLimits {
@@ -80,7 +89,12 @@ impl RadioModel for Rt4D {
             needs_explicit_selection: true,
             transfer_bytes: self.transfer_bytes(),
             limits: limits(),
+            settings: SCHEMA.clone(),
         }
+    }
+
+    fn limits(&self) -> RadioLimits {
+        limits()
     }
 
     fn regions(&self) -> &'static [Region] {
@@ -112,7 +126,18 @@ impl RadioModel for Rt4D {
             keys: &key_slots,
         };
         let channels = read_channels(image, &links, &mut codeplug);
-        read_zones(image, &channels, &mut codeplug);
+        let zones = read_zones(image, &channels, &mut codeplug);
+        let lists = Lists {
+            channels,
+            contacts,
+            zones,
+            scan_lists: SlotNames::default(),
+        };
+        let mut held = settings::read(&RADIO_SETTINGS, image, &lists).into_settings();
+        held.channels = channel_settings(image, &lists);
+        if !held.is_empty() {
+            codeplug.radio_settings.insert(MODEL_ID.to_owned(), held);
+        }
         Ok(codeplug)
     }
 
@@ -156,6 +181,15 @@ impl RadioModel for Rt4D {
             Some(keys::encode(image, &fitted.keys)?)
         };
         let origins = held.origins(&fitted.channels);
+        let wanted = fitted.radio_settings.get(MODEL_ID);
+        let lists = Lists::of(&catalog);
+        let no_rows = RowNames::default();
+        let extras = Extras {
+            fields: RADIO_SETTINGS.channel,
+            lists: &lists,
+            before: &no_rows,
+            after: &no_rows,
+        };
         CHANNELS.fill(
             image,
             &fitted.channels,
@@ -168,9 +202,26 @@ impl RadioModel for Rt4D {
                 let mut item = item.clone();
                 respell(&held.stored.channels, &mut item.name);
                 channel::encode(record, &item, &targets);
+                if let (Some(wanted), Some(named)) = (wanted, fitted.channels.get(index)) {
+                    let entry = (IssueScope::Channel, named.name.as_str());
+                    let asked = wanted.channels.get(&named.name);
+                    let refused = settings::put_extras(&extras, record, entry, asked);
+                    report.issues.extend(refused);
+                    channel::settle_direction(record, item.rx_only);
+                }
             },
             layout::vacate,
         )?;
+        let current: Vec<[Option<u16>; 2]> = fitted
+            .zones
+            .iter()
+            .map(|zone| {
+                [&zone.current_a, &zone.current_b].map(|name| {
+                    let at = catalog.channels.index_of(name.as_deref()?)?;
+                    u16::try_from(at).ok()
+                })
+            })
+            .collect();
         let zones = listings(&fitted.zones, &catalog.channels, |zone| {
             (&zone.name, &zone.channels_a)
         });
@@ -178,15 +229,32 @@ impl RadioModel for Rt4D {
             image,
             &zones,
             |index, record, zone| {
-                let selected = held.selected(index, zone, &origins);
+                let mut selected = held.selected(index, zone, &origins);
+                for (side, wanted) in selected.iter_mut().zip(current[index]) {
+                    *side = wanted.unwrap_or(*side);
+                }
                 let mut zone = zone.clone();
                 respell(&held.stored.zones, &mut zone.name);
                 records::put_zone(record, &zone, selected);
             },
             records::vacate_zone,
         )?;
+        let refused = settings::write(&RADIO_SETTINGS, image, &lists, &held.settings, wanted);
+        report.issues.extend(refused);
         Ok(report)
     }
+}
+
+fn channel_settings(image: &Image, lists: &Lists) -> BTreeMap<String, RadioSettingValues> {
+    CHANNELS
+        .records(image)
+        .filter_map(|(slot, record)| {
+            let name = lists.channels.name(slot)?;
+            let values =
+                settings::read_extras(RADIO_SETTINGS.channel, record, lists, &RowNames::default());
+            Some((name, values))
+        })
+        .collect()
 }
 
 /// The firmware takes its first contact for the All Call, whatever it holds.
@@ -201,7 +269,7 @@ fn with_all_call_first(codeplug: &Codeplug) -> (Codeplug, Vec<ConversionIssue>) 
         out.contacts.insert(0, all_call);
         return (out, Vec::new());
     }
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     for contact in &out.contacts {
         names.claim(&contact.name, "Contact", NAME_LEN);
     }
@@ -247,6 +315,7 @@ struct Held {
     names: SlotNames,
     zones: Vec<(String, [u16; 2])>,
     stored: StoredNames,
+    settings: Snapshot,
 }
 
 /// Names as the radio spells them, where telling entries apart took another one.
@@ -312,7 +381,14 @@ impl Held {
                 Some((zone_names.name(slot)?, records::zone_selected(record)))
             })
             .collect();
+        let lists = Lists {
+            channels: names.clone(),
+            contacts,
+            zones: zone_names,
+            scan_lists: SlotNames::default(),
+        };
         Ok(Self {
+            settings: settings::read(&RADIO_SETTINGS, image, &lists),
             channels: CHANNELS.whole_mut(image)?.to_vec(),
             slots,
             names,
@@ -385,7 +461,7 @@ fn read_radio_id(image: &Image, codeplug: &mut Codeplug) {
 }
 
 fn read_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     let mut slots = SlotNames::default();
     for (slot, record) in CONTACTS.records(image) {
         let Some(mut contact) = records::contact(record) else {
@@ -399,7 +475,7 @@ fn read_contacts(image: &Image, codeplug: &mut Codeplug) -> SlotNames {
 }
 
 fn read_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codeplug) -> SlotNames {
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     let mut slots = SlotNames::default();
     for (slot, record) in GROUP_LISTS.records(image) {
         let Some(listing) = records::group_list(slot, record) else {
@@ -416,7 +492,7 @@ fn read_group_lists(image: &Image, contacts: &SlotNames, codeplug: &mut Codeplug
 }
 
 fn read_channels(image: &Image, links: &Links, codeplug: &mut Codeplug) -> SlotNames {
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     let mut slots = SlotNames::default();
     for (slot, record) in CHANNELS.records(image) {
         let Some(Decoded {
@@ -452,7 +528,7 @@ fn own_radio_id(codeplug: &mut Codeplug, number: u32) -> Option<String> {
 }
 
 fn read_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) -> SlotNames {
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     let mut slots = SlotNames::default();
     for (slot, record) in ZONES.records(image) {
         let Some(listing) = records::zone(slot, record) else {
@@ -460,10 +536,17 @@ fn read_zones(image: &Image, channels: &SlotNames, codeplug: &mut Codeplug) -> S
         };
         let name = names.claim(&listing.name, "Zone", NAME_LEN);
         slots.remember(slot, &name);
+        let [current_a, current_b] = records::zone_selected(record).map(|at| {
+            let listed = listing.members.contains(&at);
+            listed.then(|| channels.name(usize::from(at))).flatten()
+        });
         codeplug.zones.push(sdrmm_wire::cps::Zone {
             name,
             channels_a: resolve(&listing.members, channels),
             channels_b: Vec::new(),
+            current_a,
+            current_b,
+            hidden: None,
         });
     }
     slots
@@ -633,6 +716,9 @@ mod tests {
             name: "Home".to_owned(),
             channels_a: vec!["Two".to_owned(), "One".to_owned()],
             channels_b: Vec::new(),
+            current_a: Some("Two".to_owned()),
+            current_b: Some("One".to_owned()),
+            hidden: None,
         }];
         codeplug
     }
@@ -698,8 +784,8 @@ mod tests {
     fn a_name_the_radio_cannot_store_does_not_lose_its_entry() {
         let model = Rt4D;
         let mut source = sample();
-        source.channels[1].name = "Канал".to_owned();
-        source.zones[0].channels_a = vec!["Канал".to_owned()];
+        source.channels[1].name = "ช่อง".to_owned();
+        source.zones[0].channels_a = vec!["ช่อง".to_owned()];
         let mut image = model.blank_image();
         let report = model.encode(&source, &mut image).expect("encode");
         let decoded = model.decode(&image).expect("decode");
@@ -709,7 +795,7 @@ mod tests {
             report
                 .issues
                 .iter()
-                .any(|issue| issue.item.as_deref() == Some("Канал")
+                .any(|issue| issue.item.as_deref() == Some("ช่อง")
                     && issue.field.as_deref() == Some("name"))
         );
     }
@@ -874,14 +960,19 @@ mod tests {
         model.encode(&sample(), &mut image).expect("encode");
         let selected =
             |image: &Image| records::zone_selected(ZONES.record(image, 0).expect("zone"));
-        assert_eq!(selected(&image), [1, 1]);
-        ZONES.whole_mut(&mut image).expect("zones")[0] = 0;
+        assert_eq!(selected(&image), [1, 0]);
+        ZONES.whole_mut(&mut image).expect("zones")[..4].copy_from_slice(&[0, 0, 1, 0]);
         let mut read = model.decode(&image).expect("decode");
         model.encode(&read, &mut image).expect("encode");
         assert_eq!(selected(&image), [0, 1]);
         read.channels.swap(0, 1);
         model.encode(&read, &mut image).expect("encode");
         assert_eq!(selected(&image), [1, 0]);
+        let zone = &mut read.zones[0];
+        zone.current_a.clone_from(&zone.current_b);
+        zone.current_b = None;
+        model.encode(&read, &mut image).expect("encode");
+        assert_eq!(selected(&image), [0, 0]);
     }
 
     #[test]

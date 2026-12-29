@@ -144,6 +144,7 @@ describe("model choice", () => {
       needs_explicit_selection: true,
       transfer_bytes: 1,
       limits: {} as RadioModelDescriptor["limits"],
+      settings: { sections: [], channel: [] },
     },
     {
       id: "anytone-d890uv",
@@ -154,6 +155,7 @@ describe("model choice", () => {
       needs_explicit_selection: true,
       transfer_bytes: 1,
       limits: {} as RadioModelDescriptor["limits"],
+      settings: { sections: [], channel: [] },
     },
   ];
 

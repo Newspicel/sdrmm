@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use sdrmm_wire::cps::{
     Codeplug, ConversionIssue, ConversionReport, IssueScope, IssueSeverity, MergeMode, MergePart,
+    RadioSettingValues, RadioSettings,
 };
 
 use crate::{CpsError, convert::fit, model};
@@ -110,8 +111,65 @@ pub fn merge(
     if parts.contains(&MergePart::Settings) {
         out.settings = source.settings.clone();
         out.extensions.clone_from(&source.extensions);
+        take_radio_settings(&mut out, source);
+    }
+    if parts.contains(&MergePart::Channels) {
+        take_extras(
+            &mut out,
+            source,
+            mode,
+            |settings| &mut settings.channels,
+            |settings| &settings.channels,
+            target.channels.iter().map(|item| item.name.as_str()),
+        );
+    }
+    if parts.contains(&MergePart::Contacts) {
+        take_extras(
+            &mut out,
+            source,
+            mode,
+            |settings| &mut settings.contacts,
+            |settings| &settings.contacts,
+            target.contacts.iter().map(|item| item.name.as_str()),
+        );
     }
     (out, issues)
+}
+
+/// The settings of the radios `source` knows. Those of its channels and contacts go with them.
+fn take_radio_settings(out: &mut Codeplug, source: &Codeplug) {
+    for (model, settings) in &source.radio_settings {
+        let held = out.radio_settings.entry(model.clone()).or_default();
+        held.values.clone_from(&settings.values);
+        held.tables.clone_from(&settings.tables);
+    }
+}
+
+type Extras = BTreeMap<String, RadioSettingValues>;
+
+/// What a radio keeps about single entries goes with the entries.
+fn take_extras<'a>(
+    out: &mut Codeplug,
+    source: &Codeplug,
+    mode: MergeMode,
+    held_of: fn(&mut RadioSettings) -> &mut Extras,
+    new_of: fn(&RadioSettings) -> &Extras,
+    target: impl Iterator<Item = &'a str>,
+) {
+    let kept: HashSet<&str> = match mode {
+        MergeMode::Replace => HashSet::new(),
+        MergeMode::Append | MergeMode::Union => target.collect(),
+    };
+    for settings in out.radio_settings.values_mut() {
+        held_of(settings).retain(|name, _| kept.contains(name.as_str()));
+    }
+    for (model, settings) in &source.radio_settings {
+        let held = out.radio_settings.entry(model.clone()).or_default();
+        let new = new_of(settings)
+            .iter()
+            .filter(|(name, _)| !kept.contains(name.as_str()));
+        held_of(held).extend(new.map(|(name, values)| (name.clone(), values.clone())));
+    }
 }
 
 fn take<T: Clone>(

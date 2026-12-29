@@ -78,6 +78,14 @@ fn tx_hz(data: &[u8]) -> u64 {
 }
 
 /// The transmit side follows, unless it was set apart on purpose.
+/// What the settings call the color code a channel sends with, when it is another one.
+pub const TX_COLOR_CODE_SETTING: &str = "tx_color_code";
+
+#[must_use]
+pub fn sends_as_it_hears(data: &[u8]) -> bool {
+    get_u8(data, TX_COLOR_CODE) == get_u8(data, COLOR_CODE)
+}
+
 fn put_color_code(data: &mut [u8], color_code: u8) {
     let held = get_u8(data, COLOR_CODE);
     if held != color_code || get_u8(data, TX_COLOR_CODE) == held {
@@ -302,6 +310,16 @@ pub struct Targets<'a> {
     /// The ID a channel without one of its own uses, by its place in the list.
     pub default_radio_id: u8,
     pub keys: &'a KeySlots,
+}
+
+/// What a new channel holds beyond zeros on a radio fresh from the factory.
+const FACTORY: [(usize, u8); 4] = [(0x34, 0x08), (0x3f, 13), (0x66, 1), (0x6b, 0xff)];
+
+pub fn start(data: &mut [u8]) {
+    data.fill(0);
+    for (at, value) in FACTORY {
+        set_u8(data, at, value);
+    }
 }
 
 pub fn encode(data: &mut [u8], channel: &Channel, targets: &Targets) {
@@ -571,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn transmitting_follows_the_colour_code_and_the_receive_only_setting() {
+    fn transmitting_follows_the_color_code_and_the_receive_only_setting() {
         let mut channel = Channel {
             name: "Net".to_owned(),
             rx_hz: 439_012_500,

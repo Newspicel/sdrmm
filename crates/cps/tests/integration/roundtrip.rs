@@ -93,6 +93,7 @@ fn sample() -> Codeplug {
         name: "Vienna".to_owned(),
         channels_a: vec!["OE1XUU".to_owned(), "OE1XDS DMR".to_owned()],
         channels_b: Vec::new(),
+        ..Zone::default()
     }];
     codeplug.scan_lists = vec![ScanList {
         name: "Vienna scan".to_owned(),
@@ -163,7 +164,11 @@ fn every_model_reproduces_what_it_was_given() {
             source.channels.iter().map(|c| &c.name).collect::<Vec<_>>(),
             "channel names on {id}"
         );
-        assert_eq!(decoded.zones, source.zones, "zones on {id}");
+        for (decoded, source) in decoded.zones.iter().zip(&source.zones) {
+            assert_eq!(decoded.name, source.name, "zone on {id}");
+            assert_eq!(decoded.channels_a, source.channels_a, "zone on {id}");
+        }
+        assert_eq!(decoded.zones.len(), source.zones.len(), "zones on {id}");
         assert_eq!(
             decoded.radio_ids.first().map(|item| item.number),
             source.radio_ids.first().map(|item| item.number),

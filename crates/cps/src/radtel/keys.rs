@@ -10,6 +10,7 @@ use crate::{
     CpsError, Image,
     bits::{get_u8, set_u8},
     catalog::{SlotNames, UniqueNames},
+    letters::Letters,
 };
 
 pub const NAME_LEN: usize = 14;
@@ -88,7 +89,7 @@ fn slots_in_use(image: &Image) -> HashSet<usize> {
 /// The factory fills every slot with a key of its own; only a renamed or used one is the owner's.
 pub fn decode(image: &Image) -> (Vec<EncryptionKey>, SlotNames) {
     let used = slots_in_use(image);
-    let mut names = UniqueNames::default();
+    let mut names = UniqueNames::spelled_in(Letters::Gbk);
     let mut slots = SlotNames::default();
     let mut keys = Vec::new();
     for (slot, record) in KEYS.records(image) {

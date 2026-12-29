@@ -4,6 +4,7 @@ pub mod job;
 pub mod library;
 pub mod model;
 pub mod report;
+pub mod settings;
 
 pub use codeplug::{
     ALL_CALL_NUMBER, Admit, Bandwidth, CODEPLUG_VERSION, Channel, ChannelKind, ChannelMode,
@@ -29,3 +30,7 @@ pub use model::{
     RadioModelDescriptor, RadioModelsResponse, UsbMatch,
 };
 pub use report::{ConversionIssue, ConversionReport, IssueScope, IssueSeverity};
+pub use settings::{
+    RadioSettingField, RadioSettingKind, RadioSettingList, RadioSettingOption, RadioSettingSection,
+    RadioSettingTable, RadioSettingValue, RadioSettingValues, RadioSettings, RadioSettingsSchema,
+};

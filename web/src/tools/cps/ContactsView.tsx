@@ -3,12 +3,12 @@ import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { BTN_SM, FIELD, TABLE_CELL, TABLE_HEAD } from "../../components/controls";
 import { Select } from "../../components/Select";
-import type { Codeplug, CodeplugContact } from "../../lib/types";
+import type { Codeplug, CodeplugContact, RadioModelDescriptor } from "../../lib/types";
 import { Labelled } from "./ChannelEditor";
 import { CommitField } from "./CommitField";
-import { contactInUse, parseWhole, withContact } from "./edit";
-
-const MAX_DMR_ID = 0xff_ffff;
+import { useEntryExtras } from "./EntryExtras";
+import { contactInUse, MAX_DMR_ID, parseWhole, withContact } from "./edit";
+import { removed, renamed } from "./entries";
 
 const KINDS: { value: NonNullable<CodeplugContact["kind"]>; label: string }[] = [
   { value: "group", label: "Group" },
@@ -18,20 +18,43 @@ const KINDS: { value: NonNullable<CodeplugContact["kind"]>; label: string }[] = 
 
 export function ContactsView({
   codeplug,
+  models,
+  modelId,
   onSave,
 }: {
   codeplug: Codeplug;
+  models: readonly RadioModelDescriptor[];
+  modelId: string | null | undefined;
   onSave: (codeplug: Codeplug) => void;
 }) {
   const [picked, setPicked] = useState(0);
   const contacts = codeplug.contacts ?? [];
   const contact = contacts[picked];
+  const extras = useEntryExtras({
+    codeplug,
+    models,
+    modelId,
+    entry: ["contacts", contact?.name],
+    onSave,
+  });
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-end gap-2">
         {contact !== undefined && (
           <>
-            <span className="w-32 truncate pb-1.5 text-xs text-ink">{contact.name}</span>
+            <Labelled name="Name">
+              <CommitField
+                label="Name"
+                className="w-36"
+                value={contact.name}
+                onCommit={(text) => {
+                  const next = renamed(codeplug, models, "contacts", picked, text);
+                  if (next !== null) {
+                    onSave(next);
+                  }
+                }}
+              />
+            </Labelled>
             <Labelled name="Number">
               <CommitField
                 label="Number"
@@ -58,14 +81,14 @@ export function ContactsView({
               size="md"
               disabled={contactInUse(codeplug, contact.name)}
               title={contactInUse(codeplug, contact.name) ? "A channel or list uses it" : undefined}
-              onConfirm={() =>
-                onSave({ ...codeplug, contacts: contacts.filter((_, at) => at !== picked) })
-              }
+              onConfirm={() => onSave(removed(codeplug, models, "contacts", picked))}
             />
           </>
         )}
+        {extras.button}
         <AddContact codeplug={codeplug} onSave={onSave} />
       </div>
+      {extras.cells}
       <div className="min-h-0 flex-1 overflow-auto rounded-control border border-line">
         <table className="w-full border-collapse">
           <thead className="sticky top-0 bg-panel-3">
