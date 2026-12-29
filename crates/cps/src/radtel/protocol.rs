@@ -19,7 +19,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const ERASE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A radio that was written restarts when it leaves programming and stays silent for 12 seconds.
 const ENTER_TIMEOUT: Duration = Duration::from_millis(1500);
-const ENTER_ATTEMPTS: u32 = 10;
+const ENTER_ATTEMPTS: usize = 12;
+/// The second is what a radio switched on with # held talks at.
+pub const BAUDS: [u32; 2] = [115_200, 256_000];
 /// A busy computer can lose serial bytes, and asking for a page again does no harm.
 const READ_ATTEMPTS: u32 = 3;
 const REFW_MARKERS: [u32; 2] = [0x2ffc, 0x3ffc];
@@ -67,7 +69,13 @@ impl Rt4DSession {
 
     fn enter(&mut self) -> Result<(), CpsError> {
         let mut refusal = None;
-        for _ in 1..ENTER_ATTEMPTS {
+        for attempt in 0..ENTER_ATTEMPTS {
+            if attempt > 0
+                && let Err(error) = self.link.set_baud(BAUDS[attempt % BAUDS.len()])
+            {
+                refusal.get_or_insert(error);
+                continue;
+            }
             match self.send_acknowledged("enter", Command::Enter, ENTER_TIMEOUT) {
                 Err(CpsError::Timeout { .. }) => {}
                 Err(error @ CpsError::Protocol { .. }) => {
@@ -77,8 +85,7 @@ impl Rt4DSession {
                 settled => return settled,
             }
         }
-        self.send_acknowledged("enter", Command::Enter, ENTER_TIMEOUT)
-            .map_err(|error| refusal.unwrap_or(error))
+        Err(refusal.unwrap_or(CpsError::Timeout { wanted: 1, got: 0 }))
     }
 
     fn wait_out_noise(&mut self) -> Result<(), CpsError> {
@@ -304,6 +311,7 @@ mod tests {
     struct Tap {
         inner: ScriptedLink,
         sent: Arc<Mutex<Vec<u8>>>,
+        bauds: Arc<Mutex<Vec<u32>>>,
     }
 
     impl SerialLink for Tap {
@@ -325,6 +333,13 @@ mod tests {
         fn set_control_lines(&mut self, asserted: bool) -> Result<(), CpsError> {
             self.inner.set_control_lines(asserted)
         }
+
+        fn set_baud(&mut self, baud: u32) -> Result<(), CpsError> {
+            if let Ok(mut bauds) = self.bauds.lock() {
+                bauds.push(baud);
+            }
+            self.inner.set_baud(baud)
+        }
     }
 
     fn session(responses: Vec<Vec<u8>>) -> (Rt4DSession, Arc<Mutex<Vec<u8>>>) {
@@ -332,6 +347,7 @@ mod tests {
         let tap = Tap {
             inner: ScriptedLink::new(responses),
             sent: Arc::clone(&sent),
+            bauds: Arc::default(),
         };
         let session = Rt4DSession::open(Box::new(tap)).expect("open");
         (session, sent)
@@ -424,6 +440,21 @@ mod tests {
         let (mut radio, sent) = session(replies);
         radio.identify().expect("identify");
         assert!(sent_bytes(&sent).starts_with(&ENTER.repeat(4)));
+    }
+
+    #[test]
+    fn a_silent_radio_is_asked_at_the_other_baud_rate_in_turn() {
+        let mut replies = identity(&[0xff; PAGE_BYTES], &contacts_page());
+        replies.splice(0..0, [Vec::new(), Vec::new(), Vec::new()]);
+        let bauds = Arc::new(Mutex::new(Vec::new()));
+        let tap = Tap {
+            inner: ScriptedLink::new(replies),
+            sent: Arc::default(),
+            bauds: Arc::clone(&bauds),
+        };
+        let mut radio = Rt4DSession::open(Box::new(tap)).expect("open");
+        radio.identify().expect("identify");
+        assert_eq!(*bauds.lock().expect("lock"), [256_000, 115_200, 256_000]);
     }
 
     #[test]

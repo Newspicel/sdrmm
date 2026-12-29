@@ -8,13 +8,17 @@ use std::{
 };
 
 use sdrmm_cps::{
-    CpsError, Image, Progress, RadioModel, RadioSession, RegionKind, SerialBackend, SystemSerial,
-    Transfer, TransferControl, WritePlan, model,
+    CpsError, Image, Progress, RadioModel, SerialBackend, SerialLink, SystemSerial,
+    TransferControl,
+    crew::not_ready,
+    model,
+    operator::apply_user,
+    programmer::{self, Host, Order},
 };
 use sdrmm_wire::{
-    cps::Codeplug, cps::ConversionReport, cps::CpsCodeplugRequest, cps::CpsGroupWriteRequest,
-    cps::CpsJob, cps::CpsJobKind, cps::CpsJobState, cps::CpsPort, cps::CpsUser,
-    cps::GroupRadioState, cps::RadioIdent,
+    cps::ConversionReport, cps::CpsCodeplugRequest, cps::CpsGroupWriteRequest, cps::CpsJob,
+    cps::CpsJobKind, cps::CpsJobState, cps::CpsPort, cps::CpsUser, cps::GroupRadioState,
+    cps::RadioIdent,
 };
 
 use crate::{
@@ -27,7 +31,6 @@ mod group;
 pub(crate) use group::groups;
 
 const JOB_HISTORY: usize = 32;
-const KNOCK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CpsJobError {
@@ -53,17 +56,6 @@ pub(crate) enum CpsJobError {
     Unstarted(#[from] std::io::Error),
 }
 
-fn not_ready(state: GroupRadioState) -> &'static str {
-    match state {
-        GroupRadioState::NoCodeplug => "the group has no codeplug to share",
-        GroupRadioState::NoDmrId => "the person with this radio has no DMR ID",
-        GroupRadioState::SameDmrId => "two people in the group have the same DMR ID",
-        GroupRadioState::New | GroupRadioState::Behind | GroupRadioState::Current => {
-            "the radio is ready"
-        }
-    }
-}
-
 struct Entry {
     job: Mutex<CpsJob>,
     cancel: AtomicBool,
@@ -76,20 +68,69 @@ impl Entry {
     }
 }
 
-struct Control {
-    entry: Arc<Entry>,
+/// One transfer on one port.
+struct Line<'a> {
+    hub: &'a CpsHub,
+    port: &'a str,
+    entry: Option<&'a Entry>,
+    /// The radio a write goes to, whose stored state the write settles.
+    radio: Option<(&'a Store, i64)>,
 }
 
-impl TransferControl for Control {
+impl TransferControl for Line<'_> {
     fn cancelled(&self) -> bool {
-        self.entry.cancel.load(Ordering::Relaxed)
+        self.entry
+            .is_some_and(|entry| entry.cancel.load(Ordering::Relaxed))
     }
 
     fn report(&self, progress: Progress) {
-        let mut job = self.entry.lock();
-        job.step = progress.step;
-        job.done_bytes = progress.done;
-        job.total_bytes = progress.total;
+        self.change(|job| {
+            job.step = progress.step;
+            job.done_bytes = progress.done;
+            job.total_bytes = progress.total;
+        });
+    }
+}
+
+impl Line<'_> {
+    fn change(&self, change: impl FnOnce(&mut CpsJob)) {
+        if let Some(entry) = self.entry {
+            change(&mut entry.lock());
+        }
+    }
+}
+
+impl Host for Line<'_> {
+    type Error = CpsJobError;
+
+    fn open(&self, baud: u32) -> Result<Box<dyn SerialLink>, CpsError> {
+        self.hub
+            .backend
+            .open(self.port, baud)
+            .map_err(CpsError::Transport)
+    }
+
+    fn pause(&self, time: Duration) {
+        (self.hub.pause)(time);
+    }
+
+    fn waiting(&self) {
+        self.change(|job| "waiting for the radio".clone_into(&mut job.step));
+    }
+
+    fn met(&self, ident: &RadioIdent) {
+        self.change(|job| job.radio = Some(ident.clone()));
+    }
+
+    fn fitted(&self, report: ConversionReport) {
+        self.change(|job| job.report = Some(report));
+    }
+
+    fn overwriting(&self) -> Result<(), CpsJobError> {
+        if let Some((store, device)) = self.radio {
+            store.forget_cps_written(device)?;
+        }
+        Ok(())
     }
 }
 
@@ -131,75 +172,13 @@ impl CpsHub {
     pub(crate) fn identify(&self, model_id: &str, port: &str) -> Result<RadioIdent, CpsJobError> {
         let radio = Self::model(model_id)?;
         let _busy = self.hold_port()?;
-        self.with_radio(radio, port, None, |_, ident| Ok(ident.clone()))
-    }
-
-    /// Runs one session, and holds on until a radio that starts over has left its port. The
-    /// next session then waits for it to come back.
-    fn with_radio<T>(
-        &self,
-        radio: &dyn RadioModel,
-        port: &str,
-        entry: Option<&Entry>,
-        work: impl FnOnce(&mut dyn RadioSession, &RadioIdent) -> Result<T, CpsJobError>,
-    ) -> Result<T, CpsJobError> {
-        let (mut session, ident) = self.knock(radio, port, entry)?;
-        if let Some(entry) = entry {
-            entry.lock().radio = Some(ident.clone());
-        }
-        let outcome = work(session.as_mut(), &ident);
-        let finished = session.finish();
-        drop(session);
-        if let Some(restart) = radio.restart() {
-            (self.pause)(restart.leaves_within);
-        }
-        let value = outcome?;
-        finished?;
-        Ok(value)
-    }
-
-    fn knock(
-        &self,
-        radio: &dyn RadioModel,
-        port: &str,
-        entry: Option<&Entry>,
-    ) -> Result<(Box<dyn RadioSession>, RadioIdent), CpsJobError> {
-        let patience = radio
-            .restart()
-            .map_or(Duration::ZERO, |restart| restart.back_within);
-        let mut waited = Duration::ZERO;
-        loop {
-            let error = match self.enter(radio, port) {
-                Ok(entered) => return Ok(entered),
-                Err(error @ CpsError::ModelMismatch { .. }) => return Err(error.into()),
-                Err(error) => error,
-            };
-            if waited >= patience {
-                return Err(error.into());
-            }
-            if let Some(entry) = entry {
-                if entry.cancel.load(Ordering::Relaxed) {
-                    return Err(CpsError::Cancelled.into());
-                }
-                "waiting for the radio".clone_into(&mut entry.lock().step);
-            }
-            (self.pause)(KNOCK_EVERY);
-            waited += KNOCK_EVERY;
-        }
-    }
-
-    fn enter(
-        &self,
-        radio: &dyn RadioModel,
-        port: &str,
-    ) -> Result<(Box<dyn RadioSession>, RadioIdent), CpsError> {
-        let link = self
-            .backend
-            .open(port, radio.baud())
-            .map_err(CpsError::Transport)?;
-        let mut session = radio.open(link)?;
-        let ident = session.identify()?;
-        Ok((session, ident))
+        let line = Line {
+            hub: self,
+            port,
+            entry: None,
+            radio: None,
+        };
+        programmer::identify(radio, &line)
     }
 
     pub(crate) fn jobs(&self) -> Vec<CpsJob> {
@@ -326,16 +305,13 @@ impl CpsHub {
         entry: &Arc<Entry>,
     ) -> Result<(), CpsJobError> {
         let _busy = self.hold_port()?;
-        let control = Control {
-            entry: entry.clone(),
+        let line = Line {
+            hub: self,
+            port,
+            entry: Some(entry),
+            radio: None,
         };
-        let (image, ident) = self.with_radio(radio, port, Some(entry), |session, ident| {
-            Ok((Transfer::read(radio, session, &control)?, ident.clone()))
-        })?;
-
-        let mut codeplug = radio.decode(&image)?;
-        codeplug.meta.firmware.clone_from(&ident.firmware);
-        codeplug.meta.bands.clone_from(&ident.bands);
+        let (codeplug, image) = programmer::read(radio, &line)?;
         let id = store.store_cps_codeplug(
             &CpsCodeplugRequest {
                 name: name.to_owned(),
@@ -377,12 +353,14 @@ impl CpsHub {
             store,
             radio,
             port,
-            Order {
-                codeplug,
+            Errand {
+                order: Order {
+                    codeplug,
+                    backup,
+                    fitted: None,
+                },
                 codeplug_id,
                 device_id,
-                backup,
-                fitted: None,
             },
         ))
     }
@@ -403,12 +381,14 @@ impl CpsHub {
             store,
             radio,
             &request.port,
-            Order {
-                codeplug: share.codeplug,
+            Errand {
+                order: Order {
+                    codeplug: share.codeplug,
+                    backup: None,
+                    fitted: Some(share.report),
+                },
                 codeplug_id: share.codeplug_id,
                 device_id: Some(share.device.id),
-                backup: None,
-                fitted: Some(share.report),
             },
         ))
     }
@@ -418,18 +398,18 @@ impl CpsHub {
         store: &Arc<Store>,
         radio: &'static dyn RadioModel,
         port: &str,
-        order: Order,
+        errand: Errand,
     ) -> CpsJob {
         let mut job = self.new_job(CpsJobKind::Write, &radio.descriptor().id, port);
-        job.device_id = order.device_id;
-        job.codeplug_id = Some(order.codeplug_id);
+        job.device_id = errand.device_id;
+        job.codeplug_id = Some(errand.codeplug_id);
         job.total_bytes = radio.transfer_bytes();
         let entry = self.register(&job);
         let hub = self.clone();
         let store = store.clone();
         let port = port.to_owned();
         transfer(entry.clone(), move || {
-            hub.run_write(&store, radio, &port, order, &entry)
+            hub.run_write(&store, radio, &port, errand, &entry)
         });
         job
     }
@@ -439,64 +419,33 @@ impl CpsHub {
         store: &Store,
         radio: &'static dyn RadioModel,
         port: &str,
-        order: Order,
+        errand: Errand,
         entry: &Arc<Entry>,
     ) -> Result<(), CpsJobError> {
         let _busy = self.hold_port()?;
-        let control = Control {
-            entry: entry.clone(),
+        let Errand {
+            order, device_id, ..
+        } = errand;
+        let written = serde_json::to_string(&order.codeplug).map_err(StoreError::from)?;
+        let line = Line {
+            hub: self,
+            port,
+            entry: Some(entry),
+            radio: device_id.map(|device| (store, device)),
         };
-        let Order {
-            codeplug,
-            device_id,
-            backup,
-            fitted,
-            ..
-        } = order;
-        let plan = self.with_radio(radio, port, Some(entry), |session, _| {
-            let before = Transfer::read(radio, session, &control)?;
-            let mut after = backup.unwrap_or_else(|| before.clone());
-            let report = radio.encode(&codeplug, &mut after)?;
-            entry.lock().report = Some(whole_report(fitted, report));
-            let plan = WritePlan::new(session, &before, &after, &control)?;
-            if let Some(device) = device_id
-                && !plan.is_empty()
-            {
-                store.forget_cps_written(device)?;
-            }
-            Transfer::write(session, &plan, &control)?;
-            Ok(plan)
-        })?;
-        if radio.restart().is_some() && !plan.is_empty() {
-            self.with_radio(radio, port, Some(entry), |session, _| {
-                Ok(Transfer::verify(session, &plan, &control)?)
-            })?;
-        }
+        programmer::write(radio, &line, order)?;
         if let Some(device) = device_id {
-            let written = serde_json::to_string(&codeplug).map_err(StoreError::from)?;
             store.set_cps_written(device, port, &written)?;
         }
         Ok(())
     }
 }
 
-/// What goes into one radio.
-struct Order {
-    codeplug: Codeplug,
+/// An order for a radio, and where it comes from in the library.
+struct Errand {
+    order: Order,
     codeplug_id: i64,
     device_id: Option<i64>,
-    backup: Option<Image>,
-    /// What fitting the codeplug to the radio already changed.
-    fitted: Option<ConversionReport>,
-}
-
-fn whole_report(fitted: Option<ConversionReport>, encoded: ConversionReport) -> ConversionReport {
-    let Some(mut report) = fitted else {
-        return encoded;
-    };
-    report.after = encoded.after;
-    report.issues.extend(encoded.issues);
-    report
 }
 
 fn stored_image(
@@ -504,17 +453,9 @@ fn stored_image(
     radio: &dyn RadioModel,
     codeplug_id: i64,
 ) -> Result<Image, CpsJobError> {
-    let complete = |image: &Image| {
-        radio.regions().iter().all(|region| {
-            region.kind != RegionKind::Fixed
-                || image.get(region.addr, region.len as usize).is_some()
-        })
-    };
     store
         .cps_codeplug_image(codeplug_id)?
-        .as_deref()
-        .and_then(Image::from_bytes)
-        .filter(complete)
+        .and_then(|bytes| programmer::restorable(radio, &bytes))
         .ok_or(CpsJobError::NoStoredImage(codeplug_id))
 }
 
@@ -554,46 +495,6 @@ fn finish(entry: &Entry, outcome: Result<(), CpsJobError>) {
             "cancelled".clone_into(&mut job.step);
         }
         Err(error) => failed(&mut job, error.to_string()),
-    }
-}
-
-fn air_name(user: &CpsUser) -> String {
-    user.callsign
-        .clone()
-        .filter(|callsign| !callsign.trim().is_empty())
-        .unwrap_or_else(|| user.name.clone())
-}
-
-pub(crate) fn apply_user(codeplug: &mut Codeplug, user: &CpsUser) {
-    let Some(number) = user.dmr_id else {
-        return;
-    };
-    let name = air_name(user);
-    match codeplug.radio_ids.first_mut() {
-        Some(first) => {
-            let old = first.name.clone();
-            first.name.clone_from(&name);
-            first.number = number;
-            rename_radio_id(codeplug, &old, &name);
-        }
-        None => codeplug.radio_ids.push(sdrmm_wire::cps::RadioId {
-            name: name.clone(),
-            number,
-        }),
-    }
-    codeplug.settings.default_radio_id = Some(name);
-}
-
-fn rename_radio_id(codeplug: &mut Codeplug, old: &str, new: &str) {
-    if codeplug.settings.default_radio_id.as_deref() == Some(old) {
-        codeplug.settings.default_radio_id = Some(new.to_owned());
-    }
-    for channel in &mut codeplug.channels {
-        if let sdrmm_wire::cps::ChannelMode::Dmr(dmr) = &mut channel.mode
-            && dmr.radio_id.as_deref() == Some(old)
-        {
-            dmr.radio_id = Some(new.to_owned());
-        }
     }
 }
 

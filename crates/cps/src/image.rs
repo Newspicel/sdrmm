@@ -3,7 +3,15 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionKind {
     Fixed,
-    Sparse { stride: u32, stop_after_empty: u32 },
+    Sparse {
+        stride: u32,
+        stop_after_empty: u32,
+    },
+    /// Filled from the front: past a run of that many erased blocks only a sample is read, and
+    /// the rest counts as erased unless the sample holds something.
+    Packed {
+        stop_after_empty: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +49,16 @@ impl Region {
                 stride,
                 stop_after_empty,
             },
+        }
+    }
+
+    #[must_use]
+    pub const fn packed(name: &'static str, addr: u32, len: u32, stop_after_empty: u32) -> Self {
+        Self {
+            name,
+            addr,
+            len,
+            kind: RegionKind::Packed { stop_after_empty },
         }
     }
 

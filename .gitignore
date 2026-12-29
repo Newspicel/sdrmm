@@ -45,6 +45,9 @@ web/playwright-report/
 # Claude Code local state (settings, worktrees)
 .claude/
 
+# The radio programmer's module, built by scripts/build-cps.sh
+web/cps/*.wasm
+
 # Astro
 .astro
 

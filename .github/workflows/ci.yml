@@ -168,6 +168,15 @@ jobs:
       - run: pnpm --dir web test
       - run: pnpm --dir site test
 
+  cps-site:
+    name: Programmer site (ubuntu)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/node
+      - run: rustup show
+      - run: ./scripts/build-cps.sh
+
   gpu:
     name: GPU parity (ubuntu)
     runs-on: ubuntu-24.04

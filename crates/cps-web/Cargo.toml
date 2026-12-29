@@ -1,0 +1,23 @@
+[package]
+name = "sdrmm-cps-web"
+description = "The radio programmer as WASM, for a page that reaches the radio over Web Serial"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+sdrmm-cps.workspace = true
+sdrmm-serial.workspace = true
+sdrmm-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true

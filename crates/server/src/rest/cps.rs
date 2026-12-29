@@ -1,4 +1,4 @@
-use sdrmm_cps::{convert::fit, merge::merge, model, models};
+use sdrmm_cps::{convert::fit, merge::merge_for, model, models, operator::apply_user};
 use sdrmm_wire::{
     cps::CpsCodeplugDetail, cps::CpsCodeplugRequest, cps::CpsConvertRequest,
     cps::CpsConvertResponse, cps::CpsDevice, cps::CpsDeviceRequest, cps::CpsIdentifyRequest,
@@ -309,7 +309,7 @@ pub(super) async fn convert_cps_codeplug(
         let source = store.cps_codeplug(id)?;
         let mut codeplug = source.codeplug;
         if let Some(user_id) = req.user_id {
-            crate::cps::apply_user(&mut codeplug, &store.cps_user(user_id)?);
+            apply_user(&mut codeplug, &store.cps_user(user_id)?);
         }
         let (fitted, report) = fit(&codeplug, &req.target_model_id, &target.limits());
         let stored_id = if req.store {
@@ -356,13 +356,13 @@ pub(super) async fn merge_cps_codeplug(
     let response = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
         let target = store.cps_codeplug(id)?;
         let source = store.cps_codeplug(req.source_id)?;
-        let (merged, notes) = merge(&target.codeplug, &source.codeplug, req.mode, &req.parts);
-        let Some(radio) = model(&target.info.model_id) else {
-            return Err(unknown_model(&target.info.model_id));
-        };
-        let (fitted, mut report) = fit(&merged, &target.info.model_id, &radio.limits());
-        report.issues.extend(notes);
-        report.source_model = Some(source.info.model_id);
+        let (fitted, report) = merge_for(
+            (&target.info.model_id, &target.codeplug),
+            (&source.info.model_id, &source.codeplug),
+            req.mode,
+            &req.parts,
+        )
+        .map_err(CpsJobError::from)?;
         store.update_cps_codeplug(
             id,
             &CpsCodeplugRequest {

@@ -7,6 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm typecheck && vite build",
+    "dev:cps": "vite -c vite.cps.config.ts",
+    "build:cps": "pnpm typecheck && vite build -c vite.cps.config.ts",
+    "preview:cps": "vite preview -c vite.cps.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",

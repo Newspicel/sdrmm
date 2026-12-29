@@ -227,48 +227,96 @@ struct Sweep<'a> {
     total: u64,
 }
 
+/// How far apart the blocks are that stand for the unread end of a packed region.
+const SAMPLE_EVERY: u32 = 16;
+
 impl Sweep<'_> {
     fn read(&mut self, regions: &[Region], image: &mut Image) -> Result<(), CpsError> {
         let block = self.session.block_size().max(1);
         for region in regions {
-            let chunk = chunk_size(region.kind, block);
-            let mut empty_run = 0u32;
-            let mut offset = 0u32;
-            while offset < region.len {
-                if self.control.cancelled() {
-                    return Err(CpsError::Cancelled);
+            let end = self.done + u64::from(region.len);
+            match region.kind {
+                RegionKind::Fixed => {
+                    self.span(region, 0, block, None, image)?;
                 }
-                let take = chunk.min(region.len - offset);
-                let addr = region.addr + offset;
-                image.allocate(addr, take, self.erased);
-                let slot = image
-                    .get_mut(addr, take as usize)
-                    .ok_or(CpsError::MissingRegion {
-                        addr,
-                        len: take as usize,
-                    })?;
-                self.session.read(addr, slot)?;
-                let empty = is_erased(slot);
-                offset += take;
-                self.done += u64::from(take);
-                self.control.report(Progress {
-                    step: region.name.to_owned(),
-                    done: self.done,
-                    total: self.total,
-                });
-                if let RegionKind::Sparse {
+                RegionKind::Sparse {
                     stop_after_empty, ..
-                } = region.kind
-                {
-                    empty_run = if empty { empty_run + 1 } else { 0 };
-                    if empty_run >= stop_after_empty {
-                        self.done += u64::from(region.len - offset);
-                        break;
+                } => {
+                    let chunk = chunk_size(region.kind, block);
+                    self.span(region, 0, chunk, Some(stop_after_empty), image)?;
+                }
+                RegionKind::Packed { stop_after_empty } => {
+                    let read = self.span(region, 0, block, Some(stop_after_empty), image)?;
+                    if self.sample_is_erased(region, read, block)? {
+                        image.allocate(region.addr, region.len, self.erased);
+                    } else {
+                        self.span(region, read, block, None, image)?;
                     }
                 }
             }
+            self.done = end;
         }
         Ok(())
+    }
+
+    /// Reads a region from `offset` on and says how far it got.
+    fn span(
+        &mut self,
+        region: &Region,
+        mut offset: u32,
+        chunk: u32,
+        stop_after_empty: Option<u32>,
+        image: &mut Image,
+    ) -> Result<u32, CpsError> {
+        let mut empty_run = 0u32;
+        while offset < region.len && stop_after_empty.is_none_or(|stop| empty_run < stop) {
+            if self.control.cancelled() {
+                return Err(CpsError::Cancelled);
+            }
+            let take = chunk.min(region.len - offset);
+            let addr = region.addr + offset;
+            image.allocate(addr, take, self.erased);
+            let slot = image
+                .get_mut(addr, take as usize)
+                .ok_or(CpsError::MissingRegion {
+                    addr,
+                    len: take as usize,
+                })?;
+            self.session.read(addr, slot)?;
+            empty_run = if is_erased(slot) { empty_run + 1 } else { 0 };
+            offset += take;
+            self.done += u64::from(take);
+            self.control.report(Progress {
+                step: region.name.to_owned(),
+                done: self.done,
+                total: self.total,
+            });
+        }
+        Ok(offset)
+    }
+
+    fn sample_is_erased(
+        &mut self,
+        region: &Region,
+        from: u32,
+        block: u32,
+    ) -> Result<bool, CpsError> {
+        let mut held = vec![0; block as usize];
+        let blocks = (from..region.len).step_by(block as usize);
+        for offset in blocks
+            .skip(SAMPLE_EVERY as usize - 1)
+            .step_by(SAMPLE_EVERY as usize)
+        {
+            if self.control.cancelled() {
+                return Err(CpsError::Cancelled);
+            }
+            let take = block.min(region.len - offset) as usize;
+            self.session.read(region.addr + offset, &mut held[..take])?;
+            if held[..take].iter().any(|byte| *byte != self.erased) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -431,6 +479,68 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 4 + 4);
         assert_eq!(image.get(0x1000, 128).map(<[u8]>::len), Some(128));
         assert_eq!(image.get(0x11c0, 8), None);
+    }
+
+    struct Flash {
+        bytes: Vec<u8>,
+        reads: usize,
+    }
+
+    impl RadioSession for Flash {
+        fn identify(&mut self) -> Result<RadioIdent, CpsError> {
+            Err(CpsError::Transport("stub".to_owned()))
+        }
+
+        fn block_size(&self) -> u32 {
+            16
+        }
+
+        fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError> {
+            self.reads += 1;
+            let at = addr as usize;
+            buffer.copy_from_slice(&self.bytes[at..at + buffer.len()]);
+            Ok(())
+        }
+
+        fn write(&mut self, _addr: u32, _data: &[u8]) -> Result<(), CpsError> {
+            Ok(())
+        }
+
+        fn finish(&mut self) -> Result<(), CpsError> {
+            Ok(())
+        }
+    }
+
+    fn sweep_packed(bytes: Vec<u8>) -> (Image, Flash) {
+        let mut session = Flash { bytes, reads: 0 };
+        let mut image = Image::new();
+        Sweep {
+            session: &mut session,
+            control: &Silent,
+            erased: 0xff,
+            done: 0,
+            total: 0,
+        }
+        .read(&[Region::packed("packed", 0, 1024, 2)], &mut image)
+        .expect("read");
+        (image, session)
+    }
+
+    #[test]
+    fn a_packed_region_skips_its_erased_end_but_counts_it_as_read() {
+        let mut bytes = vec![0xff; 1024];
+        bytes[..20].fill(1);
+        let (image, session) = sweep_packed(bytes.clone());
+        assert_eq!(image.get(0, 1024), Some(bytes.as_slice()));
+        assert_eq!(session.reads, 4 + 3);
+    }
+
+    #[test]
+    fn a_packed_region_with_something_behind_a_gap_is_read_whole() {
+        let mut bytes = vec![0xff; 1024];
+        bytes[400..900].fill(1);
+        let (image, _) = sweep_packed(bytes.clone());
+        assert_eq!(image.get(0, 1024), Some(bytes.as_slice()));
     }
 
     #[test]

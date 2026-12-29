@@ -1,6 +1,26 @@
 use std::collections::HashSet;
 
-use sdrmm_wire::cps::{Codeplug, ConversionIssue, IssueScope, IssueSeverity, MergeMode, MergePart};
+use sdrmm_wire::cps::{
+    Codeplug, ConversionIssue, ConversionReport, IssueScope, IssueSeverity, MergeMode, MergePart,
+};
+
+use crate::{CpsError, convert::fit, model};
+
+/// Merges `source` into `target` and fits the result to the radio `target` is for.
+pub fn merge_for(
+    target: (&str, &Codeplug),
+    source: (&str, &Codeplug),
+    mode: MergeMode,
+    parts: &[MergePart],
+) -> Result<(Codeplug, ConversionReport), CpsError> {
+    let (model_id, codeplug) = target;
+    let radio = model(model_id).ok_or_else(|| CpsError::UnknownModel(model_id.to_owned()))?;
+    let (merged, notes) = merge(codeplug, source.1, mode, parts);
+    let (fitted, mut report) = fit(&merged, model_id, &radio.limits());
+    report.issues.extend(notes);
+    report.source_model = Some(source.0.to_owned());
+    Ok((fitted, report))
+}
 
 #[must_use]
 pub fn merge(

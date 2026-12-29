@@ -10,7 +10,7 @@ pub static SEGMENTS: [Region; 9] = [
     Region::fixed("channels", 0x0_4000, 0x0_c000),
     Region::fixed("VFO", 0x1_c000, 0x0_0400),
     Region::fixed("zones", 0x1_e000, 0x2_0000),
-    Region::fixed("contacts", 0x5_e000, 0x3_4000),
+    Region::packed("contacts", 0x5_e000, 0x3_4000, 8),
     Region::fixed("group lists", 0xc_6000, 0x0_5000),
     Region::fixed("keys", 0xd_0000, 0x0_3000),
     Region::fixed("messages", 0xd_6000, 0x0_1000),

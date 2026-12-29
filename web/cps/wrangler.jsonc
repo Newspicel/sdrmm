@@ -1,0 +1,8 @@
+{
+  "$schema": "../../site/node_modules/wrangler/config-schema.json",
+  "name": "sdrmm-cps",
+  "compatibility_date": "2026-09-26",
+  "routes": [{ "pattern": "cps.sdrmm.com", "custom_domain": true }],
+  "workers_dev": false,
+  "assets": { "directory": "../../dist/cps" }
+}

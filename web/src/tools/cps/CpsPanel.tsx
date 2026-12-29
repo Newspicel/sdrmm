@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { ALERT, BTN, BTN_PRIMARY, BTN_SM, CHIP, FIELD, LABEL } from "../../components/controls";
@@ -68,7 +68,17 @@ const MERGE_MODES: { value: MergeMode; label: string }[] = [
   { value: "replace", label: "Replace" },
 ];
 
-export function CpsPanel() {
+export interface CpsPanelProps {
+  /** Beside the port list, for a page that has to ask for a port first. */
+  renderPortAction?: (onPort: (port: string) => void) => ReactNode;
+  /** Under the library, for a page that keeps it in files. */
+  renderLibraryAction?: (
+    selected: number | null,
+    onSelect: (id: number | null) => void,
+  ) => ReactNode;
+}
+
+export function CpsPanel({ renderPortAction, renderLibraryAction }: CpsPanelProps = {}) {
   const ports = useQuery(cpsPortsQuery());
   const models = useQuery(radioModelsQuery());
   const library = useQuery(cpsLibraryQuery());
@@ -145,6 +155,7 @@ export function CpsPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <section className="flex flex-wrap items-end gap-2 rounded-control border border-line bg-panel-2 p-2">
+        {renderPortAction?.(setPort)}
         <RadioFields
           ports={ports.data?.ports ?? []}
           port={port}
@@ -199,8 +210,9 @@ export function CpsPanel() {
       {failure !== null && <p className={ALERT}>{failure.message}</p>}
 
       <div className="flex min-h-0 flex-1 gap-3">
-        <aside className="flex w-72 shrink-0 flex-col">
+        <aside className="flex w-72 shrink-0 flex-col gap-3">
           <LibraryPanel selected={selected} onSelect={setSelected} />
+          {renderLibraryAction?.(selected, setSelected)}
         </aside>
 
         <div className="flex min-h-0 flex-1 flex-col gap-2">

@@ -172,6 +172,10 @@ impl SerialLink for Link {
     fn set_control_lines(&mut self, _asserted: bool) -> Result<(), CpsError> {
         Ok(())
     }
+
+    fn set_baud(&mut self, _baud: u32) -> Result<(), CpsError> {
+        Ok(())
+    }
 }
 
 fn model() -> &'static dyn RadioModel {

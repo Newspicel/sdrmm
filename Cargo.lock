@@ -10756,6 +10756,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdrmm-cps-web"
+version = "0.0.0"
+dependencies = [
+ "sdrmm-cps",
+ "sdrmm-serial",
+ "sdrmm-wire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sdrmm-crypto"
 version = "0.0.0"
 dependencies = [

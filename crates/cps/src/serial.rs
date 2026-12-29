@@ -10,6 +10,7 @@ pub trait SerialLink: Send {
     fn receive(&mut self, buffer: &mut [u8], timeout: Duration) -> Result<(), CpsError>;
     fn discard_input(&mut self) -> Result<(), CpsError>;
     fn set_control_lines(&mut self, asserted: bool) -> Result<(), CpsError>;
+    fn set_baud(&mut self, baud: u32) -> Result<(), CpsError>;
 }
 
 pub trait SerialBackend: Send + Sync {
@@ -80,6 +81,12 @@ impl SerialLink for SystemLink {
             .and_then(|()| self.handle.write_request_to_send(asserted))
             .map_err(|error| CpsError::Transport(error.to_string()))
     }
+
+    fn set_baud(&mut self, baud: u32) -> Result<(), CpsError> {
+        self.handle
+            .set_baud_rate(baud)
+            .map_err(|error| CpsError::Transport(error.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +99,7 @@ pub mod fixture {
     #[derive(Default)]
     pub struct ScriptedLink {
         pub sent: Vec<u8>,
+        pub bauds: Vec<u32>,
         responses: VecDeque<Vec<u8>>,
         pending: VecDeque<u8>,
     }
@@ -101,6 +109,7 @@ pub mod fixture {
         pub fn new(responses: Vec<Vec<u8>>) -> Self {
             Self {
                 sent: Vec::new(),
+                bauds: Vec::new(),
                 responses: responses.into(),
                 pending: VecDeque::new(),
             }
@@ -139,6 +148,11 @@ pub mod fixture {
         }
 
         fn set_control_lines(&mut self, _asserted: bool) -> Result<(), CpsError> {
+            Ok(())
+        }
+
+        fn set_baud(&mut self, baud: u32) -> Result<(), CpsError> {
+            self.bauds.push(baud);
             Ok(())
         }
     }

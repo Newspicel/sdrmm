@@ -169,6 +169,10 @@ impl SerialLink for EmulatedLink {
     fn set_control_lines(&mut self, _asserted: bool) -> Result<(), CpsError> {
         Ok(())
     }
+
+    fn set_baud(&mut self, _baud: u32) -> Result<(), CpsError> {
+        Ok(())
+    }
 }
 
 fn radio_router() -> (Router, EmulatedRadio) {

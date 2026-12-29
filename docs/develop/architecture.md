@@ -25,6 +25,7 @@ Enforced by `cargo xtask check`:
 | Devices | `device`, `device-*`, `usb-stream`, `serial`, `iqlink*`, `dvsi` | Never depend on `channels`, `engine`, or `server` |
 | Runtime | `recorder`, `tools`, `cps`, `engine`, `server` | Full orchestration |
 | Companion | `mobile-core` | `wire` only |
+| Web programmer | `cps-web` | `cps`, `serial`, `wire` (WASM for [cps.sdrmm.com](https://cps.sdrmm.com)) |
 
 Nothing outside `sdrmm-channels` names a decoder ([Built-in decoders](decoders.md)); nothing outside `sdrmm-array` names a processor. Engine, server, and UI read metadata, forms, and presenters from the registries.
 

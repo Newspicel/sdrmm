@@ -194,6 +194,10 @@ fn validate(metadata: &Value) -> Result<()> {
             &["sdrmm-dsp", "sdrmm-modem", "sdrmm-decoder", "sdrmm-wire"][..],
         ),
         ("sdrmm-mobile-core", &["sdrmm-wire"][..]),
+        (
+            "sdrmm-cps-web",
+            &["sdrmm-cps", "sdrmm-serial", "sdrmm-wire"][..],
+        ),
     ] {
         let package = packages
             .iter()
@@ -238,7 +242,8 @@ mod tests {
             {"name": "sdrmm-media", "dependencies": []},
             {"name": "sdrmm-array", "dependencies": []},
             {"name": "sdrmm-voicechat", "dependencies": []},
-            {"name": "sdrmm-orbit", "dependencies": []}
+            {"name": "sdrmm-orbit", "dependencies": []},
+            {"name": "sdrmm-cps-web", "dependencies": []}
         ]})
     }
 

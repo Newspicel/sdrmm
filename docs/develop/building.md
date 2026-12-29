@@ -33,6 +33,8 @@ Hot reload (`http://localhost:5173` proxying `:8080`): `cargo xtask dev --watch`
 
 </details>
 
+The programmer site (cps.sdrmm.com) lands in `dist/cps`: `scripts/build-cps.sh`, or `scripts/build-cps.sh dev:cps` for hot reload. Workers Builds deploys it on each push to `main` that touches it.
+
 ## Test without a radio
 
 Select **Virtual** on an empty Device for the signal generator. Debug builds also expose synthetic radios: `kraken5` (5-lane shared-clock + noise), `array4` (4-lane shared-LO + pilot), `dongle1`/`dongle2` (2-lane ULA), `band`, `quad`, `transceiver`, and `halfduplex` (bench scenes hear FM at 137° + echo at 250°).
