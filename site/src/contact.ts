@@ -1,5 +1,5 @@
 export const CONTACT_PATH = "/api/contact";
-export const CONTACT_PAGE = "/business";
+export const CONTACT_PAGE = "/contact";
 export const CONTACT_EMAIL = "contact@sdrmm.com";
 
 export const FIELDS = {

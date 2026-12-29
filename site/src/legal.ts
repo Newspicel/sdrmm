@@ -5,40 +5,20 @@ export interface LegalEntry {
   body: string;
 }
 
-const operator = "Julian Haag – Informatiker\nLieselsweg 11\n53945 Blankenheim\nGermany";
+const operator = `Julian Haag\nEmail: ${CONTACT_EMAIL}`;
 
 export const imprint: LegalEntry[] = [
   {
-    title: "Information pursuant to § 5 DDG",
-    body: "Julian Haag – Informatiker\nSole proprietor: Julian Haag\nLieselsweg 11\n53945 Blankenheim\nGermany",
-  },
-  {
     title: "Contact",
-    body: `Email: ${CONTACT_EMAIL}`,
-  },
-  {
-    title: "VAT identification number",
-    body: "VAT ID pursuant to § 27a UStG: DE363625397",
-  },
-  {
-    title: "Professional title",
-    body: "Freelance computer scientist",
-  },
-  {
-    title: "Responsible for content according to § 18 (2) MStV",
-    body: "Julian Haag (address as above).",
-  },
-  {
-    title: "Dispute resolution",
-    body: "I am neither willing nor obliged to participate in dispute settlement proceedings before a consumer arbitration board.",
+    body: operator,
   },
   {
     title: "Liability for content",
-    body: "The content of these pages has been created with the greatest care. I accept no liability for the accuracy, completeness or timeliness of the content. As a service provider I am responsible for my own content according to § 7 (1) DDG. Pursuant to §§ 8 to 10 DDG, however, I am not obliged to monitor transmitted or stored third-party information.",
+    body: "SDRmm is a private project. I accept no liability for the accuracy, completeness or timeliness of these pages.",
   },
   {
     title: "Liability for links",
-    body: "This site contains links to external third-party websites over whose content I have no influence. I cannot accept any liability for this external content. The respective provider or operator of the linked pages is always responsible for their content.",
+    body: "This site links to third-party websites. Their operators are responsible for their content.",
   },
 ];
 
@@ -49,7 +29,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Controller",
-    body: `${operator}\nEmail: ${CONTACT_EMAIL}`,
+    body: operator,
   },
   {
     title: "Hosting and server logs",
@@ -73,7 +53,7 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Local storage",
-    body: "The docs store sidebar scroll position in sessionStorage (docs-sidebar-scroll). The demo stores display settings in localStorage under keys starting with sdrmm. These values stay in your browser, are never sent to a server, and contain no personal data (§ 25 (2) no. 2 TDDDG). Clear them in your browser settings at any time.",
+    body: "The docs store sidebar scroll position in sessionStorage (docs-sidebar-scroll). The demo stores display settings in localStorage under keys starting with sdrmm. These values stay in your browser, are never sent to a server, and contain no personal data. Clear them in your browser settings at any time.",
   },
   {
     title: "Fonts and links",
@@ -109,6 +89,6 @@ export const privacy: LegalEntry[] = [
   },
   {
     title: "Right to lodge a complaint",
-    body: "You have the right to lodge a complaint with a data protection supervisory authority. The competent authority is the Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen (LDI NRW), Kavalleriestr. 2–4, 40213 Düsseldorf, Germany.",
+    body: "You can lodge a complaint with the Swiss Federal Data Protection and Information Commissioner (FDPIC, edoeb.admin.ch) or, in the EU, with your local data protection authority.",
   },
 ];

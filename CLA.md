@@ -1,6 +1,6 @@
 # SDRmm Contributor License Agreement
 
-Version 1.0
+Version 1.1
 
 This agreement is between you ("You") and Julian Haag ("Maintainer") and covers every
 contribution You submit to SDRmm. You sign it once by commenting on a pull request as the CLA
@@ -47,6 +47,6 @@ Maintainer may transfer this agreement to a successor that takes over SDRmm.
 
 ## 7. Law
 
-German law applies.
+Swiss law applies.
 
 Questions or signing for a company: [hi@jhaag.me](mailto:hi@jhaag.me).

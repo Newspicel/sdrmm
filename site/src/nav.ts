@@ -1,3 +1,4 @@
+import { CONTACT_PAGE } from "./contact";
 import { REPOSITORY } from "./seo";
 
 export interface Link {
@@ -14,16 +15,15 @@ export const DISCORD = "https://discord.gg/dYaRyGwBNw";
 export const DOWNLOAD: Link = { label: "Download", href: "/download" };
 export const BENCHMARKS: Link = { label: "Benchmarks", href: "/benchmarks" };
 export const MODES: Link = { label: "Modes", href: "/docs/modes" };
-export const BUSINESS: Link = { label: "Business", href: "/business" };
 export const PROGRAMMER: Link = { label: "Radio programmer", href: "https://cps.sdrmm.com" };
-export const CONTACT = `${BUSINESS.href}#contact`;
+export const CONTACT: Link = { label: "Contact", href: CONTACT_PAGE };
 
 export const PRIMARY: Link[] = [
   { label: "Docs", href: "/docs/" },
   MODES,
   { label: "Hardware", href: "/docs/radios" },
   BENCHMARKS,
-  BUSINESS,
+  CONTACT,
 ];
 
 export const COMMUNITY: Link[] = [
@@ -45,11 +45,7 @@ export const FOOTER: LinkGroup[] = [
       { label: "Build from source", href: "/docs/develop/building" },
     ],
   },
-  {
-    title: "Services",
-    links: [BUSINESS],
-  },
-  { title: "Community", links: COMMUNITY },
+  { title: "Community", links: [...COMMUNITY, CONTACT] },
 ];
 
 export const LEGAL: Link[] = [

@@ -66,7 +66,7 @@ describe("isCurrent", () => {
   });
 
   it("never marks other pages or external links", () => {
-    expect(isCurrent("/business", "/download")).toBe(false);
+    expect(isCurrent("/contact", "/download")).toBe(false);
     expect(isCurrent("https://discord.gg/dYaRyGwBNw", "/")).toBe(false);
   });
 });
