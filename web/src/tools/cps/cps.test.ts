@@ -19,6 +19,7 @@ import {
   formatTone,
   groupIssues,
   issueLine,
+  jobEnded,
   jobPercent,
   landedJob,
   latestJob,
@@ -121,6 +122,14 @@ describe("transfer jobs", () => {
     expect(landedJob(undefined, done)).toBe(null);
     expect(landedJob(job({ id: 4 }), job({ id: 4, state: "failed" }))).toBe(null);
     expect(landedJob(job({ id: 4 }), null)).toBe(null);
+  });
+
+  it("notices a job that stopped, however it ended", () => {
+    const failed = job({ id: 4, state: "failed" });
+    expect(jobEnded(job({ id: 4 }), failed)).toBe(true);
+    expect(jobEnded(failed, failed)).toBe(false);
+    expect(jobEnded(undefined, failed)).toBe(false);
+    expect(jobEnded(job({ id: 4 }), job({ id: 4 }))).toBe(false);
   });
 });
 

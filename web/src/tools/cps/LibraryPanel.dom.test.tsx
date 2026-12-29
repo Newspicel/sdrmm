@@ -19,7 +19,7 @@ const CODEPLUG: CpsCodeplugInfo = {
 function server(remove: () => unknown) {
   return fakeServer({
     "GET /api/cps/models": () => ({ models: [] }),
-    [LIBRARY]: () => ({ codeplugs: [CODEPLUG], devices: [], users: [] }),
+    [LIBRARY]: () => ({ codeplugs: [CODEPLUG], devices: [], groups: [], users: [] }),
     [DELETE]: remove,
   });
 }

@@ -3,12 +3,13 @@ use std::collections::{HashMap, HashSet};
 use sdrmm_wire::cps::{
     ALL_CALL_NUMBER, Channel, ChannelKind, ChannelMode, Codeplug, CodeplugMeta, Contact,
     ContactKind, ConversionIssue, ConversionReport, FrequencyRange, IssueScope, IssueSeverity,
-    Power, RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor, UsbMatch,
+    KeyKind, Power, RadioFeatures, RadioId, RadioLimits, RadioModelDescriptor, UsbMatch,
 };
 
 use super::{
-    channel::{self, Decoded, Links, Targets},
-    layout::{self, CHANNELS, CONTACTS, GROUP_LISTS, SETTINGS, Table, ZONES},
+    channel::{self, Decoded, KeyTarget, Links, Targets},
+    keys,
+    layout::{self, CHANNELS, CONTACTS, GROUP_LISTS, KEYS, SETTINGS, Table, ZONES},
     protocol::Rt4DSession,
     records::{self, GROUP_LIST_MEMBERS, Listing, NAME_LEN, ZONE_MEMBERS},
     segments::SEGMENTS,
@@ -47,6 +48,9 @@ pub fn limits() -> RadioLimits {
         zone_name_len: NAME_LEN as u32,
         scan_list_name_len: 0,
         radio_id_name_len: NAME_LEN as u32,
+        keys: KEYS.count,
+        key_name_len: keys::NAME_LEN as u32,
+        key_kinds: vec![KeyKind::Arc4, KeyKind::Aes128, KeyKind::Aes256],
         rx_ranges: vec![FrequencyRange::new(18_000_000, 1_000_000_000)],
         tx_ranges: vec![
             FrequencyRange::new(136_000_000, 174_000_000),
@@ -100,9 +104,12 @@ impl RadioModel for Rt4D {
         read_radio_id(image, &mut codeplug);
         let contacts = read_contacts(image, &mut codeplug);
         let group_lists = read_group_lists(image, &contacts, &mut codeplug);
+        let (keys, key_slots) = keys::decode(image);
+        codeplug.keys = keys;
         let links = Links {
             contacts: &contacts,
             group_lists: &group_lists,
+            keys: &key_slots,
         };
         let channels = read_channels(image, &links, &mut codeplug);
         read_zones(image, &channels, &mut codeplug);
@@ -143,6 +150,11 @@ impl RadioModel for Rt4D {
             },
             records::vacate_group_list,
         )?;
+        let key_slots = if fitted.keys.is_empty() {
+            None
+        } else {
+            Some(keys::encode(image, &fitted.keys)?)
+        };
         let origins = held.origins(&fitted.channels);
         CHANNELS.fill(
             image,
@@ -151,7 +163,8 @@ impl RadioModel for Rt4D {
                 let origin = origins.get(index).copied().flatten();
                 let source = origin.and_then(|slot| held.record(slot));
                 record.copy_from_slice(source.unwrap_or(&channel::FRESH));
-                let targets = targets(item, &catalog, &fitted, default_id);
+                let mut targets = targets(item, &catalog, &fitted, default_id);
+                targets.key = key_target(item, key_slots.as_ref());
                 let mut item = item.clone();
                 respell(&held.stored.channels, &mut item.name);
                 channel::encode(record, &item, &targets);
@@ -271,9 +284,11 @@ impl Held {
         let mut codeplug = Codeplug::empty();
         let contacts = read_contacts(image, &mut codeplug);
         let group_lists = read_group_lists(image, &contacts, &mut codeplug);
+        let (_, key_slots) = keys::decode(image);
         let links = Links {
             contacts: &contacts,
             group_lists: &group_lists,
+            keys: &key_slots,
         };
         let names = read_channels(image, &links, &mut codeplug);
         let zone_names = read_zones(image, &names, &mut codeplug);
@@ -502,6 +517,16 @@ fn listings<T>(
         .collect()
 }
 
+fn key_target(item: &Channel, slots: Option<&HashMap<String, usize>>) -> KeyTarget {
+    let (ChannelMode::Dmr(dmr), Some(slots)) = (&item.mode, slots) else {
+        return KeyTarget::Keep;
+    };
+    dmr.key
+        .as_ref()
+        .and_then(|name| slots.get(name))
+        .map_or(KeyTarget::Clear, |slot| KeyTarget::Slot(*slot))
+}
+
 fn targets(
     item: &Channel,
     catalog: &Catalog,
@@ -513,6 +538,7 @@ fn targets(
             contact: None,
             group_list: None,
             own_id: None,
+            key: KeyTarget::Keep,
         };
     };
     let own_id = dmr
@@ -532,12 +558,15 @@ fn targets(
             .and_then(|name| slot_of(&catalog.group_lists, name))
             .and_then(|slot| u8::try_from(slot).ok()),
         own_id,
+        key: KeyTarget::Keep,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sdrmm_wire::cps::{DmrChannel, FmChannel, GroupList, TimeSlot, Zone};
+    use sdrmm_wire::cps::{
+        DmrChannel, EncryptionKey, FmChannel, GroupList, KeyKind, TimeSlot, Zone,
+    };
 
     use super::*;
 
@@ -572,6 +601,7 @@ mod tests {
                 contact: Some(contact.to_owned()),
                 group_list: Some("Local".to_owned()),
                 radio_id: radio_id.map(str::to_owned),
+                key: None,
                 admit: sdrmm_wire::cps::Admit::Always,
             }),
         }
@@ -764,8 +794,17 @@ mod tests {
 
     fn keyed_image() -> Image {
         let mut image = Rt4D.blank_image();
-        Rt4D.encode(&sample(), &mut image).expect("encode");
-        CHANNELS.whole_mut(&mut image).expect("channels")[KEY_AT] = 7;
+        let mut keyed = sample();
+        keyed.keys = vec![EncryptionKey::new(
+            "Team",
+            KeyKind::Arc4,
+            7,
+            &[1, 2, 3, 4, 5],
+        )];
+        if let ChannelMode::Dmr(dmr) = &mut keyed.channels[0].mode {
+            dmr.key = Some("Team".to_owned());
+        }
+        Rt4D.encode(&keyed, &mut image).expect("encode");
         image
     }
 
@@ -794,8 +833,11 @@ mod tests {
 
         let mut image = keyed_image();
         let mut replaced = model.decode(&image).expect("decode");
-        replaced.channels[0].name = "Other".to_owned();
-        replaced.channels[0].rx_hz += 12_500;
+        replaced.channels[0] = Channel {
+            rx_hz: 439_012_500,
+            ..dmr("Other", "TG2", None)
+        };
+        replaced.keys.clear();
         model.encode(&replaced, &mut image).expect("encode");
         assert_eq!(keys(&image)[0], 0);
     }

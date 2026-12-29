@@ -13,7 +13,7 @@ const JOBS = "GET /api/cps/jobs";
 const LIBRARY = "GET /api/cps/library";
 const CODEPLUG = "GET /api/cps/codeplugs/7";
 
-const EMPTY_LIBRARY: CpsLibraryResponse = { codeplugs: [], devices: [], users: [] };
+const EMPTY_LIBRARY: CpsLibraryResponse = { codeplugs: [], devices: [], groups: [], users: [] };
 
 function job(over: Partial<CpsJob>): CpsJob {
   return {
@@ -99,6 +99,7 @@ function reportServer() {
     [LIBRARY]: () => ({
       codeplugs: [codeplugInfo(7, "Club net"), codeplugInfo(8, "Home net")],
       devices: [],
+      groups: [],
       users: [],
     }),
     [JOBS]: () => ({ jobs }),

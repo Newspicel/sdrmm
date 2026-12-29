@@ -221,7 +221,9 @@ fn the_author_migration_keeps_the_head_and_drops_the_redo_tail() {
              DROP TRIGGER workspace_history_unmark; DROP TRIGGER workspace_state_unmark; \
              ALTER TABLE workspace_history DROP COLUMN upgraded; \
              ALTER TABLE workspace_state DROP COLUMN upgraded; \
-             DROP TABLE atlas_books; \
+             DROP TABLE atlas_books; DROP TABLE cps_group_radios; DROP TABLE cps_groups; \
+             ALTER TABLE cps_devices DROP COLUMN written; \
+             ALTER TABLE cps_devices DROP COLUMN written_at; \
              DROP TABLE sky_readings; DROP INDEX decoder_log_node; \
              ALTER TABLE decoder_log DROP COLUMN repeats;",
         )

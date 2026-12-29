@@ -1,4 +1,5 @@
 pub mod codeplug;
+pub mod group;
 pub mod job;
 pub mod library;
 pub mod model;
@@ -6,9 +7,13 @@ pub mod report;
 
 pub use codeplug::{
     ALL_CALL_NUMBER, Admit, Bandwidth, CODEPLUG_VERSION, Channel, ChannelKind, ChannelMode,
-    Codeplug, CodeplugCounts, CodeplugMeta, Contact, ContactKind, DmrChannel, FmChannel,
-    GeneralSettings, GroupList, Power, RadioId, ScanList, ScanRevert, ScanTarget, TimeSlot, Tone,
-    Zone,
+    Codeplug, CodeplugCounts, CodeplugMeta, Contact, ContactKind, DmrChannel, EncryptionKey,
+    FmChannel, GeneralSettings, GroupList, KeyKind, Power, RadioId, ScanList, ScanRevert,
+    ScanTarget, TimeSlot, Tone, Zone,
+};
+pub use group::{
+    CpsGroup, CpsGroupRadio, CpsGroupRadioRequest, CpsGroupRequest, CpsGroupWriteRequest,
+    GroupRadioState,
 };
 pub use job::{
     CpsIdentifyRequest, CpsJob, CpsJobKind, CpsJobState, CpsJobsResponse, CpsReadRequest,
@@ -17,7 +22,7 @@ pub use job::{
 pub use library::{
     CpsCodeplugDetail, CpsCodeplugInfo, CpsCodeplugRequest, CpsConvertRequest, CpsConvertResponse,
     CpsDevice, CpsDeviceRequest, CpsLibraryResponse, CpsMergeRequest, CpsUser, CpsUserRequest,
-    MAX_CPS_NAME_LEN, MAX_CPS_NOTE_LEN, MergeMode, MergePart,
+    MAX_CPS_NAME_LEN, MAX_CPS_NOTE_LEN, MAX_DMR_ID, MergeMode, MergePart,
 };
 pub use model::{
     CpsPort, CpsPortsResponse, FrequencyRange, PortMatch, RadioFeatures, RadioLimits,

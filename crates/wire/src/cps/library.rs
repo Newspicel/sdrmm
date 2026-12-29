@@ -1,10 +1,15 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::codeplug::{Codeplug, CodeplugCounts};
+use super::{
+    codeplug::{Codeplug, CodeplugCounts},
+    group::CpsGroup,
+};
 
 pub const MAX_CPS_NAME_LEN: usize = 64;
 pub const MAX_CPS_NOTE_LEN: usize = 512;
+/// A DMR ID is 24 bits on air.
+pub const MAX_DMR_ID: u32 = 0xff_ffff;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CpsUser {
@@ -45,6 +50,8 @@ pub struct CpsDevice {
     pub owner_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_at: Option<String>,
     pub created_at: String,
 }
 
@@ -101,6 +108,7 @@ pub struct CpsLibraryResponse {
     pub users: Vec<CpsUser>,
     pub devices: Vec<CpsDevice>,
     pub codeplugs: Vec<CpsCodeplugInfo>,
+    pub groups: Vec<CpsGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -153,17 +161,19 @@ pub enum MergePart {
     Zones,
     ScanLists,
     RadioIds,
+    Keys,
     Settings,
 }
 
 impl MergePart {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Contacts,
         Self::GroupLists,
         Self::Channels,
         Self::Zones,
         Self::ScanLists,
         Self::RadioIds,
+        Self::Keys,
         Self::Settings,
     ];
 }

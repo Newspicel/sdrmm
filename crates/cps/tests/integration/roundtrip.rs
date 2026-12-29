@@ -68,6 +68,7 @@ fn sample() -> Codeplug {
                 contact: Some("Austria".to_owned()),
                 group_list: Some("Regional".to_owned()),
                 radio_id: None,
+                key: None,
                 admit: Admit::ColorCodeFree,
             }),
         },
@@ -176,7 +177,11 @@ fn the_anytone_codec_keeps_every_channel_field() {
     let model = models()
         .get("anytone-d890uv")
         .expect("the D890UV is registered");
-    let source = sample();
+    let mut source = sample();
+    source.channels[2].rx_only = true;
+    if let ChannelMode::Dmr(dmr) = &mut source.channels[1].mode {
+        dmr.radio_id = Some("Home".to_owned());
+    }
     let decoded = round_trip(model, &source);
     assert_eq!(decoded.channels, source.channels);
     assert_eq!(decoded.scan_lists, source.scan_lists);
@@ -222,38 +227,6 @@ fn a_codeplug_moves_between_two_different_radios() {
             .any(|issue| issue.scope == sdrmm_wire::cps::IssueScope::ScanList),
         "the RT4D has no scan lists, so the report must say so: {:?}",
         report.issues
-    );
-}
-
-#[test]
-fn the_anytone_report_flags_the_one_field_no_radio_has_confirmed() {
-    let model = models().get("anytone-d890uv").expect("D890UV");
-    let mut image = model.blank_image();
-    let report = model.encode(&sample(), &mut image).expect("encode");
-    let shift = report
-        .issues
-        .iter()
-        .find(|issue| issue.field.as_deref() == Some("tx_hz"))
-        .expect("a channel with a transmit shift must carry the warning");
-    assert_eq!(shift.severity, sdrmm_wire::cps::IssueSeverity::Note);
-    assert!(
-        shift
-            .message
-            .contains("never been checked against hardware")
-    );
-
-    let mut simplex = sample();
-    simplex
-        .channels
-        .retain(|channel| channel.tx_hz == channel.rx_hz);
-    let mut image = model.blank_image();
-    let report = model.encode(&simplex, &mut image).expect("encode");
-    assert!(
-        !report
-            .issues
-            .iter()
-            .any(|issue| issue.field.as_deref() == Some("tx_hz")),
-        "a simplex-only codeplug must not carry the warning"
     );
 }
 
@@ -458,18 +431,6 @@ fn anytone_radio_id_and_list_links_follow_slots_across_gaps() {
     let decoded = model.decode(&image).expect("decode");
     assert_eq!(decoded.radio_ids.len(), 1);
     assert_eq!(decoded.channels[1], source.channels[1]);
-}
-
-#[test]
-fn a_receive_only_channel_is_reported_when_the_radio_would_unlock_it() {
-    let model = models().get("anytone-d890uv").expect("D890UV");
-    let mut source = sample();
-    source.channels[2].rx_only = true;
-    let mut image = model.blank_image();
-    let report = model.encode(&source, &mut image).expect("encode");
-    assert!(report.issues.iter().any(|issue| {
-        issue.item.as_deref() == Some("Calling") && issue.field.as_deref() == Some("rx_only")
-    }));
 }
 
 #[test]

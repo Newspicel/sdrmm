@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use sdrmm_wire::cps::RadioIdent;
 
-use crate::{CpsError, RadioSession, SerialLink};
+use super::layout::ERASED;
+use crate::{CpsError, RadioSession, Region, SerialLink};
 
 pub const BLOCK: usize = 16;
 const REPLY_WAIT: Duration = Duration::from_secs(2);
@@ -15,6 +16,10 @@ const READ: u8 = b'R';
 const DATA: u8 = b'W';
 const HEAD: usize = 6;
 const DATA_FRAME: usize = BLOCK + HEAD + 2;
+/// The first write into a unit erases all of it.
+const UNIT: u32 = 0x4_0000;
+/// Where the radio itself notes the state of a unit. Writing there can reset it to factory state.
+const MARKERS: [u32; 3] = [0x3_fbf0, 0x3_fdf0, 0x3_fff0];
 
 pub struct AnytoneSession {
     link: Box<dyn SerialLink>,
@@ -116,6 +121,18 @@ impl RadioSession for AnytoneSession {
 
     fn block_size(&self) -> u32 {
         BLOCK as u32
+    }
+
+    fn erase_unit(&self, addr: u32) -> Option<Region> {
+        Some(Region::fixed("unit", addr - addr % UNIT, UNIT))
+    }
+
+    fn skips(&self, addr: u32, data: &[u8]) -> bool {
+        data.iter().all(|byte| *byte == ERASED) || MARKERS.contains(&(addr % UNIT))
+    }
+
+    fn writes_at_once(&self) -> bool {
+        true
     }
 
     fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError> {

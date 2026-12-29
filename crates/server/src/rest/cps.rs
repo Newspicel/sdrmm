@@ -19,7 +19,9 @@ impl From<CpsJobError> for AppError {
                 Self::new(StatusCode::CONFLICT, ErrorCode::Conflict, err.to_string())
             }
             CpsJobError::Unconfirmed => Self::bad_request(err.to_string()),
-            CpsJobError::NoStoredImage(_) => Self::bad_request(err.to_string()),
+            CpsJobError::NoStoredImage(_) | CpsJobError::NotReady(_) => {
+                Self::bad_request(err.to_string())
+            }
             CpsJobError::Crashed(_) | CpsJobError::Unstarted(_) => Self::internal(err.to_string()),
             CpsJobError::Radio(error) if error.is_not_found() => Self::not_found(error.to_string()),
             CpsJobError::Radio(error) => Self::new(
@@ -31,7 +33,7 @@ impl From<CpsJobError> for AppError {
     }
 }
 
-fn unknown_model(id: &str) -> AppError {
+pub(super) fn unknown_model(id: &str) -> AppError {
     AppError::not_found(format!("no radio model with id {id}"))
 }
 
@@ -73,6 +75,7 @@ pub(super) async fn get_cps_library(
             users: store.list_cps_users()?,
             devices: store.list_cps_devices()?,
             codeplugs: store.list_cps_codeplugs()?,
+            groups: crate::cps::groups(&store)?,
         })
     })
     .await??;

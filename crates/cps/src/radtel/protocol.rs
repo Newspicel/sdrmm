@@ -20,6 +20,8 @@ const ERASE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A radio that was written restarts when it leaves programming and stays silent for 12 seconds.
 const ENTER_TIMEOUT: Duration = Duration::from_millis(1500);
 const ENTER_ATTEMPTS: u32 = 10;
+/// A busy computer can lose serial bytes, and asking for a page again does no harm.
+const READ_ATTEMPTS: u32 = 3;
 const REFW_MARKERS: [u32; 2] = [0x2ffc, 0x3ffc];
 const REFW_MARKER: &[u8] = b"DTCN";
 const SIGNATURE_AT: usize = 12;
@@ -106,6 +108,22 @@ impl Rt4DSession {
     }
 
     fn read_page(&mut self, page: u16) -> Result<[u8; PAGE_BYTES], CpsError> {
+        let mut garbled = None;
+        for _ in 0..READ_ATTEMPTS {
+            match self.request_page(page) {
+                Err(error @ (CpsError::Timeout { .. } | CpsError::Protocol { .. })) => {
+                    garbled.get_or_insert(error);
+                }
+                settled => return settled,
+            }
+        }
+        Err(garbled.unwrap_or(CpsError::Timeout {
+            wanted: PAGE_REPLY_BYTES,
+            got: 0,
+        }))
+    }
+
+    fn request_page(&mut self, page: u16) -> Result<[u8; PAGE_BYTES], CpsError> {
         self.link.discard_input()?;
         self.link.send(&Command::ReadPage { page }.to_bytes())?;
         let mut reply = [0u8; PAGE_REPLY_BYTES];
@@ -423,6 +441,26 @@ mod tests {
         assert!(matches!(
             radio.read(0x4010, &mut buffer),
             Err(CpsError::Protocol { step: "read", .. })
+        ));
+    }
+
+    #[test]
+    fn a_page_that_arrives_short_or_garbled_is_asked_for_again() {
+        let good = page_reply(0, &signed_page());
+        let mut garbled = good.clone();
+        garbled[100] ^= 1;
+        let short = good[..936].to_vec();
+
+        let (mut radio, sent) = session(vec![vec![ACK], short.clone(), garbled, good]);
+        let mut held = [0u8; 2];
+        radio.read(SIGNATURE_AT as u32, &mut held).expect("read");
+        assert_eq!(held, SIGNATURE.to_le_bytes());
+        assert_eq!(sent_bytes(&sent).len(), ENTER.len() + 3 * 4);
+
+        let (mut radio, _) = session(vec![vec![ACK], short.clone(), short.clone(), short]);
+        assert!(matches!(
+            radio.read(0, &mut held),
+            Err(CpsError::Timeout { got: 936, .. })
         ));
     }
 

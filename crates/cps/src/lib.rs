@@ -3,6 +3,7 @@ pub mod bits;
 pub mod catalog;
 pub mod convert;
 pub mod discovery;
+pub mod group;
 pub mod image;
 pub mod merge;
 pub mod model;
@@ -13,7 +14,7 @@ pub mod tones;
 pub mod transfer;
 
 pub use image::{Image, Region, RegionKind};
-pub use model::{RadioModel, RadioSession};
+pub use model::{RadioModel, RadioSession, Restart};
 pub use registry::{ModelRegistry, model, models};
 pub use serial::{SerialBackend, SerialLink, SystemSerial};
 pub use transfer::{Progress, Transfer, TransferControl, WritePlan};
@@ -32,6 +33,8 @@ pub enum CpsError {
     ModelMismatch { model: String, reported: String },
     #[error("the codeplug image has no data at {addr:#010x} ({len} bytes)")]
     MissingRegion { addr: u32, len: usize },
+    #[error("the radio did not keep what was written at {addr:#010x}")]
+    NotKept { addr: u32 },
     #[error("codeplug: {0}")]
     Codeplug(String),
     #[error("the transfer was cancelled")]

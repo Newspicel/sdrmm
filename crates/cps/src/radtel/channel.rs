@@ -57,6 +57,7 @@ const RX_TONE_AT: usize = 0x0d;
 const TX_TONE_AT: usize = 0x0f;
 const CONTACT_AT: usize = 0x11;
 const GROUP_LIST_AT: usize = 0x13;
+const KEY_AT: usize = 0x14;
 const OWN_ID_AT: usize = 0x16;
 pub const NAME_AT: usize = 0x20;
 pub const NAME_LEN: usize = 16;
@@ -172,9 +173,15 @@ fn dmr_admit_raw(admit: Admit) -> u8 {
     }
 }
 
+/// The record counts keys from one; zero is no key.
+pub fn key_slot(record: &[u8]) -> Option<usize> {
+    usize::from(get_u16_le(record, KEY_AT)).checked_sub(1)
+}
+
 pub struct Links<'a> {
     pub contacts: &'a SlotNames,
     pub group_lists: &'a SlotNames,
+    pub keys: &'a SlotNames,
 }
 
 pub struct Decoded {
@@ -243,6 +250,7 @@ fn decode_dmr(record: &[u8], links: &Links) -> (ChannelMode, Option<u32>) {
             .name(usize::from(get_u16_le(record, CONTACT_AT))),
         group_list,
         radio_id: None,
+        key: key_slot(record).map(|slot| links.keys.link(slot, "key")),
         admit: dmr_admit(DMR_ADMIT.get(record)),
     };
     let own_id = OWN_ID_ENABLED
@@ -255,6 +263,15 @@ pub struct Targets {
     pub contact: Option<u16>,
     pub group_list: Option<u8>,
     pub own_id: Option<u32>,
+    pub key: KeyTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyTarget {
+    /// The codeplug knows no keys, so the record keeps its own.
+    Keep,
+    Clear,
+    Slot(usize),
 }
 
 /// Leaves every bit the codeplug does not model as the record holds it.
@@ -295,6 +312,11 @@ fn encode_dmr(record: &mut [u8], dmr: &DmrChannel, targets: &Targets) {
         GROUP_LIST_AT,
         targets.group_list.map_or(0, |slot| slot.saturating_add(1)),
     );
+    match targets.key {
+        KeyTarget::Keep => {}
+        KeyTarget::Clear => set_u16_le(record, KEY_AT, 0),
+        KeyTarget::Slot(slot) => set_u16_le(record, KEY_AT, (slot + 1) as u16),
+    }
     OWN_ID_ENABLED.flag(record, targets.own_id.is_some());
     if let Some(number) = targets.own_id {
         set_bcd8_le(record, OWN_ID_AT, number);
@@ -364,6 +386,7 @@ mod tests {
             contact: None,
             group_list: None,
             own_id: None,
+            key: KeyTarget::Keep,
         };
         encode(&mut record, &channel, &targets);
         assert_eq!(record[0], 0x40);
@@ -375,6 +398,7 @@ mod tests {
         let links = Links {
             contacts: &none,
             group_lists: &none,
+            keys: &none,
         };
         let decoded = decode(&record, &links).expect("decode");
         assert_eq!(decoded.channel, channel);
@@ -397,6 +421,7 @@ mod tests {
                 contact: Some("slot 4".to_owned()),
                 group_list: Some("slot 2".to_owned()),
                 radio_id: None,
+                key: Some("slot 6".to_owned()),
                 admit: Admit::ColorCodeFree,
             }),
         };
@@ -405,18 +430,20 @@ mod tests {
             contact: Some(4),
             group_list: Some(2),
             own_id: Some(2_628_002),
+            key: KeyTarget::Slot(6),
         };
         encode(&mut record, &channel, &targets);
         assert_eq!(record[0], 0b0001_1010);
         assert_eq!(record[1], 0x70);
         assert_eq!(record[3], 0x40);
         assert_eq!(record[0x13], 3);
-        assert_eq!(record[0x14..0x16], [0, 0], "no encryption key");
+        assert_eq!(record[0x14..0x16], [7, 0]);
         assert_eq!(&record[OWN_ID_AT..OWN_ID_AT + 4], &[0x02, 0x80, 0x62, 0x02]);
         let names = named_slots();
         let links = Links {
             contacts: &names,
             group_lists: &names,
+            keys: &names,
         };
         let decoded = decode(&record, &links).expect("decode");
         assert_eq!(decoded.channel, channel);
@@ -450,6 +477,7 @@ mod tests {
         let links = Links {
             contacts: &names,
             group_lists: &names,
+            keys: &names,
         };
         let digital = measured(0);
         let decoded = decode(&digital, &links).expect("decode").channel;
@@ -466,6 +494,7 @@ mod tests {
             contact: Some(1),
             group_list: Some(0),
             own_id: None,
+            key: KeyTarget::Keep,
         };
         let mut again = digital.clone();
         encode(&mut again, &decoded, &targets);
@@ -489,6 +518,7 @@ mod tests {
         let links = Links {
             contacts: &none,
             group_lists: &none,
+            keys: &none,
         };
         assert!(decode(&[0xffu8; RECORD], &links).is_none());
         assert!(decode(&[0u8; RECORD], &links).is_none());

@@ -19,4 +19,6 @@ USB sweep analyser with **Live** continuous sweeps, SWR, return loss, impedance,
 
 ## Radio programmer
 
-Supports **AnyTone AT-D890UV** and **Radtel RT-4D** (channels, zones, contacts, group/scan lists, radio IDs). **Write to radio** reads first and sends only what changed; an RT-4D takes whole tables, checks each page and needs stock firmware 3.18 or newer; **Copy for that radio** converts between models; **Merge in** combines codeplugs.
+Supports **AnyTone AT-D890UV** and **Radtel RT-4D** (channels, zones, contacts, group/scan lists, radio IDs, ARC4/AES keys). **Write to radio** reads first and sends only what changed; an RT-4D needs stock firmware 3.18 or newer, an AT-D890UV was tested on 1.05 and restarts after each transfer; **Copy for that radio** converts between models; **Merge in** combines codeplugs.
+
+**Groups** programs many radios alike: pick one **Shared codeplug**, add each person with name, DMR ID and radio, then **Write** each one. Every radio gets the same channels, talkgroups, color codes and keys, its own DMR ID, and everyone else as a private contact. Edit the shared codeplug and the list shows which radios are out of date.

@@ -6,9 +6,9 @@ use std::{
 
 use sdrmm_cps::{CpsError, SerialBackend, SerialLink};
 use sdrmm_wire::{
-    cps::CpsCodeplugDetail, cps::CpsConvertResponse, cps::CpsJob, cps::CpsJobState,
-    cps::CpsLibraryResponse, cps::CpsPortsResponse, cps::IssueScope, cps::RadioIdent,
-    cps::RadioModelsResponse,
+    cps::CpsCodeplugDetail, cps::CpsConvertResponse, cps::CpsGroup, cps::CpsJob, cps::CpsJobState,
+    cps::CpsLibraryResponse, cps::CpsPortsResponse, cps::GroupRadioState, cps::IssueScope,
+    cps::RadioIdent, cps::RadioModelsResponse,
 };
 
 use super::*;
@@ -19,6 +19,7 @@ const MODEL: &str = "anytone-d890uv";
 #[derive(Default)]
 struct Flash {
     bytes: HashMap<u32, u8>,
+    erased: std::collections::HashSet<u32>,
     writes: usize,
 }
 
@@ -30,7 +31,7 @@ struct EmulatedRadio {
 impl EmulatedRadio {
     fn loaded() -> Self {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/cps/anytone-d890uv-v100.img");
+            .join("../../fixtures/cps/anytone-d890uv.img");
         let raw = std::fs::read(path).expect("the recorded D890UV image");
         let image = sdrmm_cps::Image::from_bytes(&raw).expect("parse");
         let radio = Self::default();
@@ -93,6 +94,7 @@ fn checksum(bytes: &[u8]) -> u8 {
 impl SerialLink for EmulatedLink {
     fn send(&mut self, data: &[u8]) -> Result<(), CpsError> {
         if data == b"PROGRAM" {
+            self.radio.lock().erased.clear();
             self.pending.extend_from_slice(b"QX\x06");
             return Ok(());
         }
@@ -129,6 +131,10 @@ impl SerialLink for EmulatedLink {
         if data.len() == 24 && data[0] == b'W' {
             let addr = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
             let mut flash = self.radio.lock();
+            let unit = addr / 0x4_0000;
+            if flash.erased.insert(unit) {
+                flash.bytes.retain(|at, _| at / 0x4_0000 != unit);
+            }
             for offset in 0..16u32 {
                 flash.bytes.insert(addr + offset, data[6 + offset as usize]);
             }
@@ -203,7 +209,7 @@ async fn the_model_list_names_every_radio_this_build_can_program() {
         .find(|model| model.id == MODEL)
         .expect("the D890UV");
     assert!(anytone.needs_explicit_selection);
-    assert_eq!(anytone.limits.channels, 4096);
+    assert_eq!(anytone.limits.channels, 4000);
 }
 
 #[tokio::test]
@@ -385,7 +391,7 @@ async fn an_unconfirmed_write_is_refused_before_the_port_is_opened() {
 }
 
 #[tokio::test]
-async fn editing_a_codeplug_writes_only_the_blocks_that_changed() {
+async fn editing_a_codeplug_writes_only_the_part_that_changed() {
     let (app, radio) = radio_router();
     let (_, body) = request(
         app.clone(),
@@ -406,12 +412,13 @@ async fn editing_a_codeplug_writes_only_the_blocks_that_changed() {
     .await;
     let mut detail: CpsCodeplugDetail = serde_json::from_slice(&body).expect("json");
     detail.codeplug.channels[0].name = "Renamed".to_owned();
-    for zone in &mut detail.codeplug.zones {
-        for name in &mut zone.channels_a {
-            if name == "PMR FM 1" {
-                *name = "Renamed".to_owned();
-            }
-        }
+    let zones = detail.codeplug.zones.iter_mut();
+    let scan_lists = detail.codeplug.scan_lists.iter_mut();
+    let links = zones
+        .map(|zone| &mut zone.channels_a)
+        .chain(scan_lists.map(|list| &mut list.channels));
+    for name in links.flatten().filter(|name| *name == "PMR FM 1") {
+        "Renamed".clone_into(name);
     }
     let update = serde_json::json!({
         "name": detail.info.name,
@@ -441,8 +448,8 @@ async fn editing_a_codeplug_writes_only_the_blocks_that_changed() {
     assert_eq!(job.state, CpsJobState::Done, "{:?}", job.error);
     let writes = radio.writes();
     assert!(
-        (1..=8).contains(&writes),
-        "one renamed channel should touch a handful of 16-byte blocks, not {writes}"
+        (1..=35 * 8).contains(&writes),
+        "one renamed channel should send the channels again and nothing else, not {writes} blocks"
     );
 }
 
@@ -665,4 +672,230 @@ async fn a_job_for_an_unknown_model_or_id_is_refused() {
 
     let (status, _) = request(app, "GET", "/api/cps/codeplugs/999", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+async fn post(app: &Router, path: &str, body: serde_json::Value) -> (StatusCode, Vec<u8>) {
+    let (status, answer) = request(app.clone(), "POST", path, Some(&body.to_string())).await;
+    (status, answer.to_vec())
+}
+
+async fn created(app: &Router, path: &str, body: serde_json::Value) -> i64 {
+    let (status, answer) = post(app, path, body).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let row: CreatedRowId = serde_json::from_slice(&answer).expect("json");
+    row.id
+}
+
+async fn read_off_the_radio(app: &Router) -> CpsCodeplugDetail {
+    let (_, body) = post(
+        app,
+        "/api/cps/read",
+        serde_json::json!({ "model_id": MODEL, "port": PORT }),
+    )
+    .await;
+    let job: CpsJob = serde_json::from_slice(&body).expect("json");
+    let job = settle(app, job.id).await;
+    assert_eq!(job.state, CpsJobState::Done, "{:?}", job.error);
+    let id = job.codeplug_id.expect("stored");
+    let (_, body) = request(
+        app.clone(),
+        "GET",
+        &format!("/api/cps/codeplugs/{id}"),
+        None,
+    )
+    .await;
+    serde_json::from_slice(&body).expect("json")
+}
+
+async fn only_group(app: &Router) -> CpsGroup {
+    let (status, body) = request(app.clone(), "GET", "/api/cps/library", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let library: CpsLibraryResponse = serde_json::from_slice(&body).expect("json");
+    assert_eq!(library.groups.len(), 1);
+    library.groups[0].clone()
+}
+
+fn state_of(group: &CpsGroup, device: i64) -> GroupRadioState {
+    group
+        .radios
+        .iter()
+        .find(|radio| radio.device_id == device)
+        .expect("in the group")
+        .state
+}
+
+async fn write_group_radio(app: &Router, group: i64, device: i64) -> CpsJob {
+    let (status, body) = post(
+        app,
+        &format!("/api/cps/groups/{group}/write"),
+        serde_json::json!({ "device_id": device, "port": PORT, "confirm": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let job: CpsJob = serde_json::from_slice(&body).expect("json");
+    settle(app, job.id).await
+}
+
+#[tokio::test]
+async fn a_group_gives_every_radio_the_same_codeplug_under_its_own_person() {
+    let (app, radio) = radio_router();
+    let mut shared = read_off_the_radio(&app).await;
+    let group = created(
+        &app,
+        "/api/cps/groups",
+        serde_json::json!({ "name": "Team", "codeplug_id": shared.info.id }),
+    )
+    .await;
+    let radios = format!("/api/cps/groups/{group}/radios");
+    let mut join = Vec::new();
+    for (name, dmr_id, model) in [
+        ("Ann", 1001, MODEL),
+        ("Ben", 1002, "radtel-rt4d"),
+        ("Cat", 1003, MODEL),
+    ] {
+        let body = serde_json::json!({ "name": name, "dmr_id": dmr_id, "model_id": model });
+        join.push(created(&app, &radios, body).await);
+    }
+    let fresh = only_group(&app).await;
+    assert!(
+        fresh
+            .radios
+            .iter()
+            .all(|radio| radio.state == GroupRadioState::New)
+    );
+
+    let job = write_group_radio(&app, group, join[0]).await;
+    assert_eq!(job.state, CpsJobState::Done, "{:?}", job.error);
+    let written = only_group(&app).await;
+    assert_eq!(state_of(&written, join[0]), GroupRadioState::Current);
+    assert_eq!(state_of(&written, join[1]), GroupRadioState::New);
+
+    let ann = read_off_the_radio(&app).await.codeplug;
+    assert_eq!(ann.radio_ids.len(), 1);
+    assert_eq!(ann.radio_ids[0].number, 1001);
+    assert_eq!(ann.keys, shared.codeplug.keys);
+    assert_eq!(ann.zones, shared.codeplug.zones);
+    let people: Vec<u32> = ann.contacts[shared.codeplug.contacts.len()..]
+        .iter()
+        .map(|contact| contact.number)
+        .collect();
+    assert_eq!(people, [1002, 1003]);
+
+    let before = radio.writes();
+    let again = write_group_radio(&app, group, join[0]).await;
+    assert_eq!(again.state, CpsJobState::Done, "{:?}", again.error);
+    assert_eq!(
+        radio.writes(),
+        before,
+        "nothing changed, so nothing is sent"
+    );
+
+    shared.codeplug.contacts[0].number += 1;
+    let (status, _) = request(
+        app.clone(),
+        "PATCH",
+        &format!("/api/cps/codeplugs/{}", shared.info.id),
+        Some(
+            &serde_json::json!({
+                "name": shared.info.name,
+                "model_id": MODEL,
+                "codeplug": shared.codeplug,
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let moved = only_group(&app).await;
+    assert_eq!(state_of(&moved, join[0]), GroupRadioState::Behind);
+}
+
+#[tokio::test]
+async fn a_group_radio_that_cannot_be_written_says_why() {
+    let (app, radio) = radio_router();
+    let group = created(
+        &app,
+        "/api/cps/groups",
+        serde_json::json!({ "name": "Team" }),
+    )
+    .await;
+    let radios = format!("/api/cps/groups/{group}/radios");
+    let ann = serde_json::json!({ "name": "Ann", "dmr_id": 1001, "model_id": MODEL });
+    let first = created(&app, &radios, ann.clone()).await;
+    assert_eq!(
+        state_of(&only_group(&app).await, first),
+        GroupRadioState::NoCodeplug
+    );
+
+    let shared = read_off_the_radio(&app).await.info.id;
+    let twin = serde_json::json!({ "name": "Ben", "dmr_id": 1001, "model_id": MODEL });
+    let second = created(&app, &radios, twin).await;
+    let (status, _) = request(
+        app.clone(),
+        "PATCH",
+        &format!("/api/cps/groups/{group}"),
+        Some(
+            &serde_json::json!({
+                "name": "Team",
+                "codeplug_id": shared,
+                "device_ids": [first, second],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        state_of(&only_group(&app).await, second),
+        GroupRadioState::SameDmrId
+    );
+    let (status, body) = post(
+        &app,
+        &format!("/api/cps/groups/{group}/write"),
+        serde_json::json!({ "device_id": second, "port": PORT, "confirm": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let error: ApiError = serde_json::from_slice(&body).expect("json");
+    assert!(error.error.contains("same DMR ID"), "{}", error.error);
+    assert_eq!(radio.writes(), 0);
+
+    let (status, _) = post(
+        &app,
+        &radios,
+        serde_json::json!({ "name": "Cat", "dmr_id": 0, "model_id": MODEL }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_radio_that_left_a_group_comes_back_as_the_same_radio() {
+    let app = test_router();
+    let group = created(
+        &app,
+        "/api/cps/groups",
+        serde_json::json!({ "name": "Team" }),
+    )
+    .await;
+    let radios = format!("/api/cps/groups/{group}/radios");
+    let ann = serde_json::json!({ "name": "Ann", "dmr_id": 1001, "model_id": MODEL });
+    let first = created(&app, &radios, ann.clone()).await;
+    let spare = created(&app, &radios, ann.clone()).await;
+    assert_ne!(first, spare, "one person can carry two radios");
+
+    let (status, _) = request(
+        app.clone(),
+        "PATCH",
+        &format!("/api/cps/groups/{group}"),
+        Some(&serde_json::json!({ "name": "Team", "device_ids": [spare] }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(created(&app, &radios, ann).await, first);
 }

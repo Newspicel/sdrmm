@@ -132,8 +132,95 @@ pub struct DmrChannel {
     pub group_list: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radio_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(default)]
     pub admit: Admit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyKind {
+    #[default]
+    Arc4,
+    Aes128,
+    Aes256,
+}
+
+impl KeyKind {
+    #[must_use]
+    pub const fn key_bytes(self) -> usize {
+        match self {
+            Self::Arc4 => 5,
+            Self::Aes128 => 16,
+            Self::Aes256 => 32,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Arc4 => "ARC4",
+            Self::Aes128 => "AES128",
+            Self::Aes256 => "AES256",
+        }
+    }
+}
+
+/// Radios find a key by its ID on air, so everyone in a group needs the same ID and key.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EncryptionKey {
+    pub name: String,
+    #[serde(default)]
+    pub kind: KeyKind,
+    pub id: u8,
+    /// Hex digits, as many as the kind takes.
+    pub key: String,
+}
+
+impl std::fmt::Debug for EncryptionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptionKey")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EncryptionKey {
+    #[must_use]
+    pub fn new(name: impl Into<String>, kind: KeyKind, id: u8, bytes: &[u8]) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            id,
+            key: bytes.iter().map(|byte| format!("{byte:02X}")).collect(),
+        }
+    }
+
+    /// The key itself, unless its text is not the hex its kind takes.
+    #[must_use]
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let digits: Vec<u8> = self
+            .key
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_digit(16).and_then(|digit| u8::try_from(digit).ok()))
+            .collect::<Option<_>>()?;
+        (digits.len() == self.kind.key_bytes() * 2).then(|| {
+            digits
+                .chunks(2)
+                .map(|pair| pair[0] << 4 | pair[1])
+                .collect()
+        })
+    }
+
+    /// Same on air, whatever either is called.
+    #[must_use]
+    pub fn matches(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.id == other.id && self.bytes() == other.bytes()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -289,6 +376,9 @@ pub struct Codeplug {
     pub zones: Vec<Zone>,
     #[serde(default)]
     pub scan_lists: Vec<ScanList>,
+    /// Empty means unknown: a write then leaves the keys a radio holds alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<EncryptionKey>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
@@ -323,6 +413,7 @@ impl Codeplug {
             zones: self.zones.len() as u32,
             scan_lists: self.scan_lists.len() as u32,
             radio_ids: self.radio_ids.len() as u32,
+            keys: self.keys.len() as u32,
         }
     }
 }
@@ -335,11 +426,34 @@ pub struct CodeplugCounts {
     pub zones: u32,
     pub scan_lists: u32,
     pub radio_ids: u32,
+    #[serde(default)]
+    pub keys: u32,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_takes_the_hex_its_kind_needs_and_never_shows_in_debug_output() {
+        let key = EncryptionKey::new("Team", KeyKind::Arc4, 7, &[1, 2, 3, 4, 0xab]);
+        assert_eq!(key.key, "01020304AB");
+        assert_eq!(key.bytes(), Some(vec![1, 2, 3, 4, 0xab]));
+        assert!(!format!("{key:?}").contains("01020304AB"));
+        let spaced = EncryptionKey {
+            name: "Other".to_owned(),
+            key: "01 02 03 04 ab".to_owned(),
+            ..key
+        };
+        assert!(spaced.matches(&key));
+        for text in ["", "0102", "01020304AG", "01020304ABCD"] {
+            let wrong = EncryptionKey {
+                key: text.to_owned(),
+                ..key.clone()
+            };
+            assert_eq!(wrong.bytes(), None, "{text}");
+        }
+    }
 
     #[test]
     fn only_this_codeplug_version_passes() {

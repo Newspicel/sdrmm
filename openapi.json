@@ -1783,6 +1783,263 @@
         }
       }
     },
+    "/api/cps/groups": {
+      "post": {
+        "operationId": "create_cps_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpsGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Group stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRowId"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That name is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cps/groups/{id}": {
+      "delete": {
+        "operationId": "delete_cps_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Group removed; its people and radios stay"
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "update_cps_group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpsGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Group updated"
+          },
+          "400": {
+            "description": "Unusable field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That name is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cps/groups/{id}/radios": {
+      "post": {
+        "operationId": "add_cps_group_radio",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpsGroupRadioRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The radio that joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRowId"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group or radio model not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cps/groups/{id}/write": {
+      "post": {
+        "operationId": "write_cps_group_radio",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpsGroupWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The write is running; poll the job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CpsJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not confirmed, or the radio lacks a codeplug or DMR ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group or radio not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/cps/identify": {
       "post": {
         "operationId": "identify_radio",
@@ -12112,6 +12369,13 @@
               "$ref": "#/components/schemas/GroupList"
             }
           },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EncryptionKey"
+            },
+            "description": "Empty means unknown: a write then leaves the keys a radio holds alone."
+          },
           "meta": {
             "$ref": "#/components/schemas/CodeplugMeta"
           },
@@ -12165,6 +12429,11 @@
             "minimum": 0
           },
           "group_lists": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "keys": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
@@ -12857,6 +13126,12 @@
               "string",
               "null"
             ]
+          },
+          "written_at": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -12903,6 +13178,124 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CpsGroup": {
+        "type": "object",
+        "description": "Radios that share one codeplug, each under the DMR ID of the person who carries it.",
+        "required": [
+          "id",
+          "name",
+          "radios",
+          "created_at"
+        ],
+        "properties": {
+          "codeplug_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "radios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CpsGroupRadio"
+            }
+          }
+        }
+      },
+      "CpsGroupRadio": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "state"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GroupRadioState"
+          }
+        }
+      },
+      "CpsGroupRadioRequest": {
+        "type": "object",
+        "description": "Adds a person and their radio. A person or radio already in the library is used again.",
+        "required": [
+          "name",
+          "dmr_id",
+          "model_id"
+        ],
+        "properties": {
+          "dmr_id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CpsGroupRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "codeplug_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "device_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CpsGroupWriteRequest": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "port",
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "type": "boolean"
+          },
+          "device_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "port": {
+            "type": "string"
           }
         }
       },
@@ -13053,7 +13446,8 @@
         "required": [
           "users",
           "devices",
-          "codeplugs"
+          "codeplugs",
+          "groups"
         ],
         "properties": {
           "codeplugs": {
@@ -13066,6 +13460,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/CpsDevice"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CpsGroup"
             }
           },
           "users": {
@@ -14684,6 +15084,12 @@
               "null"
             ]
           },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "radio_id": {
             "type": [
               "string",
@@ -15086,6 +15492,32 @@
             "items": {
               "$ref": "#/components/schemas/EncoderDescriptor"
             }
+          }
+        }
+      },
+      "EncryptionKey": {
+        "type": "object",
+        "description": "Radios find a key by its ID on air, so everyone in a group needs the same ID and key.",
+        "required": [
+          "name",
+          "id",
+          "key"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string",
+            "description": "Hex digits, as many as the kind takes."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/KeyKind"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -16601,6 +17033,17 @@
           }
         }
       },
+      "GroupRadioState": {
+        "type": "string",
+        "enum": [
+          "no_codeplug",
+          "no_dmr_id",
+          "same_dmr_id",
+          "new",
+          "behind",
+          "current"
+        ]
+      },
       "HeadingSource": {
         "type": "string",
         "enum": [
@@ -17197,6 +17640,7 @@
           "channel",
           "zone",
           "scan_list",
+          "key",
           "extension"
         ]
       },
@@ -17223,6 +17667,14 @@
           "records",
           "clips",
           "pictures"
+        ]
+      },
+      "KeyKind": {
+        "type": "string",
+        "enum": [
+          "arc4",
+          "aes128",
+          "aes256"
         ]
       },
       "KindSet": {
@@ -18228,6 +18680,7 @@
           "zones",
           "scan_lists",
           "radio_ids",
+          "keys",
           "settings"
         ]
       },
@@ -24562,6 +25015,9 @@
           "zone_name_len",
           "scan_list_name_len",
           "radio_id_name_len",
+          "keys",
+          "key_name_len",
+          "key_kinds",
           "rx_ranges",
           "tx_ranges",
           "powers",
@@ -24609,6 +25065,22 @@
             "minimum": 0
           },
           "group_lists": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "key_kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyKind"
+            }
+          },
+          "key_name_len": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "keys": {
             "type": "integer",
             "format": "int32",
             "minimum": 0

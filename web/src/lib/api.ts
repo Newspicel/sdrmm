@@ -22,6 +22,9 @@ import type {
   CpsConvertRequest,
   CpsConvertResponse,
   CpsDeviceRequest,
+  CpsGroupRadioRequest,
+  CpsGroupRequest,
+  CpsGroupWriteRequest,
   CpsJob,
   CpsJobsResponse,
   CpsLibraryResponse,
@@ -1115,6 +1118,37 @@ export async function cancelCpsJob(id: number): Promise<CpsJob> {
 
 export async function createCpsUser(request: CpsUserRequest): Promise<number> {
   return unwrap(await client.POST("/api/cps/users", { body: request })).id;
+}
+
+export async function saveCpsUser(id: number, request: CpsUserRequest): Promise<void> {
+  unwrap(await client.PATCH("/api/cps/users/{id}", { params: { path: { id } }, body: request }));
+}
+
+export async function createCpsGroup(request: CpsGroupRequest): Promise<number> {
+  return unwrap(await client.POST("/api/cps/groups", { body: request })).id;
+}
+
+export async function saveCpsGroup(id: number, request: CpsGroupRequest): Promise<void> {
+  unwrap(await client.PATCH("/api/cps/groups/{id}", { params: { path: { id } }, body: request }));
+}
+
+export async function deleteCpsGroup(id: number): Promise<void> {
+  unwrap(await client.DELETE("/api/cps/groups/{id}", { params: { path: { id } } }));
+}
+
+export async function addCpsGroupRadio(id: number, request: CpsGroupRadioRequest): Promise<number> {
+  return unwrap(
+    await client.POST("/api/cps/groups/{id}/radios", { params: { path: { id } }, body: request }),
+  ).id;
+}
+
+export async function writeCpsGroupRadio(
+  id: number,
+  request: CpsGroupWriteRequest,
+): Promise<CpsJob> {
+  return unwrap(
+    await client.POST("/api/cps/groups/{id}/write", { params: { path: { id } }, body: request }),
+  );
 }
 
 export async function deleteCpsUser(id: number): Promise<void> {

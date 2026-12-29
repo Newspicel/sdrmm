@@ -74,7 +74,7 @@ impl Radio {
 
     fn write(&self, before: &Image, after: &Image) {
         let mut session = self.session();
-        let plan = WritePlan::new(session.as_ref(), before, after).expect("plan");
+        let plan = WritePlan::new(session.as_mut(), before, after, &Quiet).expect("plan");
         Transfer::write(session.as_mut(), &plan, &Quiet).expect("write");
         session.finish().expect("finish");
     }

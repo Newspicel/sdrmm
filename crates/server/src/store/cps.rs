@@ -2,12 +2,12 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use sdrmm_wire::{
     cps::Codeplug, cps::CodeplugCounts, cps::CpsCodeplugDetail, cps::CpsCodeplugInfo,
     cps::CpsCodeplugRequest, cps::CpsDevice, cps::CpsDeviceRequest, cps::CpsUser,
-    cps::CpsUserRequest, cps::MAX_CPS_NAME_LEN, cps::MAX_CPS_NOTE_LEN,
+    cps::CpsUserRequest, cps::MAX_CPS_NAME_LEN, cps::MAX_CPS_NOTE_LEN, cps::MAX_DMR_ID,
 };
 
 use super::{Store, StoreError, now_rfc3339};
 
-fn check_name(name: &str) -> Result<(), StoreError> {
+pub(super) fn check_name(name: &str) -> Result<(), StoreError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_CPS_NAME_LEN {
         return Err(StoreError::CpsField("name"));
@@ -18,6 +18,13 @@ fn check_name(name: &str) -> Result<(), StoreError> {
 fn check_note(note: Option<&str>) -> Result<(), StoreError> {
     if note.is_some_and(|note| note.chars().count() > MAX_CPS_NOTE_LEN) {
         return Err(StoreError::CpsField("note"));
+    }
+    Ok(())
+}
+
+pub(super) fn check_dmr_id(id: Option<u32>) -> Result<(), StoreError> {
+    if id.is_some_and(|id| id == 0 || id > MAX_DMR_ID) {
+        return Err(StoreError::CpsField("DMR ID"));
     }
     Ok(())
 }
@@ -45,17 +52,19 @@ fn device_from(row: &Row<'_>) -> Result<CpsDevice, rusqlite::Error> {
         firmware: row.get(5)?,
         owner_id: row.get(6)?,
         note: row.get(7)?,
-        created_at: row.get(8)?,
+        written_at: row.get(8)?,
+        created_at: row.get(9)?,
     })
 }
 
 const USER_COLUMNS: &str = "id, name, callsign, dmr_id, note, created_at";
 const DEVICE_COLUMNS: &str =
-    "id, name, model_id, port, serial_number, firmware, owner_id, note, created_at";
+    "id, name, model_id, port, serial_number, firmware, owner_id, note, written_at, created_at";
 
 impl Store {
     pub fn create_cps_user(&self, request: &CpsUserRequest) -> Result<i64, StoreError> {
         check_name(&request.name)?;
+        check_dmr_id(request.dmr_id)?;
         check_note(request.note.as_deref())?;
         let conn = self.lock();
         conn.execute(
@@ -75,6 +84,7 @@ impl Store {
 
     pub fn update_cps_user(&self, id: i64, request: &CpsUserRequest) -> Result<(), StoreError> {
         check_name(&request.name)?;
+        check_dmr_id(request.dmr_id)?;
         check_note(request.note.as_deref())?;
         let conn = self.lock();
         let changed = conn
@@ -351,7 +361,10 @@ impl Store {
 
 /// A unique name clash is a conflict; a reference to a row that does not exist is a bad field,
 /// named by `unknown` since SQLite does not say which reference failed.
-fn refused(error: rusqlite::Error, unknown: impl FnOnce() -> &'static str) -> StoreError {
+pub(super) fn refused(
+    error: rusqlite::Error,
+    unknown: impl FnOnce() -> &'static str,
+) -> StoreError {
     match error.sqlite_extended_error_code() {
         Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) => StoreError::CpsNameTaken,
         Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => StoreError::CpsField(unknown()),

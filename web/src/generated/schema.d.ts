@@ -580,6 +580,70 @@ export interface paths {
         patch: operations["update_cps_device"];
         trace?: never;
     };
+    "/api/cps/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_cps_group"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cps/groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_cps_group"];
+        options?: never;
+        head?: never;
+        patch: operations["update_cps_group"];
+        trace?: never;
+    };
+    "/api/cps/groups/{id}/radios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["add_cps_group_radio"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cps/groups/{id}/write": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["write_cps_group_radio"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cps/identify": {
         parameters: {
             query?: never;
@@ -3602,6 +3666,8 @@ export interface components {
                 [key: string]: unknown;
             };
             group_lists?: components["schemas"]["GroupList"][];
+            /** @description Empty means unknown: a write then leaves the keys a radio holds alone. */
+            keys?: components["schemas"]["EncryptionKey"][];
             meta?: components["schemas"]["CodeplugMeta"];
             radio_ids?: components["schemas"]["RadioId"][];
             scan_lists?: components["schemas"]["ScanList"][];
@@ -3617,6 +3683,8 @@ export interface components {
             contacts: number;
             /** Format: int32 */
             group_lists: number;
+            /** Format: int32 */
+            keys?: number;
             /** Format: int32 */
             radio_ids: number;
             /** Format: int32 */
@@ -3803,6 +3871,7 @@ export interface components {
             owner_id?: number | null;
             port?: string | null;
             serial_number?: string | null;
+            written_at?: string | null;
         };
         CpsDeviceRequest: {
             firmware?: string | null;
@@ -3813,6 +3882,40 @@ export interface components {
             owner_id?: number | null;
             port?: string | null;
             serial_number?: string | null;
+        };
+        /** @description Radios that share one codeplug, each under the DMR ID of the person who carries it. */
+        CpsGroup: {
+            /** Format: int64 */
+            codeplug_id?: number | null;
+            created_at: string;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            radios: components["schemas"]["CpsGroupRadio"][];
+        };
+        CpsGroupRadio: {
+            /** Format: int64 */
+            device_id: number;
+            state: components["schemas"]["GroupRadioState"];
+        };
+        /** @description Adds a person and their radio. A person or radio already in the library is used again. */
+        CpsGroupRadioRequest: {
+            /** Format: int32 */
+            dmr_id: number;
+            model_id: string;
+            name: string;
+        };
+        CpsGroupRequest: {
+            /** Format: int64 */
+            codeplug_id?: number | null;
+            device_ids?: number[];
+            name: string;
+        };
+        CpsGroupWriteRequest: {
+            confirm: boolean;
+            /** Format: int64 */
+            device_id: number;
+            port: string;
         };
         CpsIdentifyRequest: {
             model_id: string;
@@ -3850,6 +3953,7 @@ export interface components {
         CpsLibraryResponse: {
             codeplugs: components["schemas"]["CpsCodeplugInfo"][];
             devices: components["schemas"]["CpsDevice"][];
+            groups: components["schemas"]["CpsGroup"][];
             users: components["schemas"]["CpsUser"][];
         };
         CpsMergeRequest: {
@@ -4266,6 +4370,7 @@ export interface components {
             color_code?: number;
             contact?: string | null;
             group_list?: string | null;
+            key?: string | null;
             radio_id?: string | null;
             time_slot?: components["schemas"]["TimeSlot"];
         };
@@ -4417,6 +4522,15 @@ export interface components {
         };
         EncoderTypesResponse: {
             types: components["schemas"]["EncoderDescriptor"][];
+        };
+        /** @description Radios find a key by its ID on air, so everyone in a group needs the same ID and key. */
+        EncryptionKey: {
+            /** Format: int32 */
+            id: number;
+            /** @description Hex digits, as many as the kind takes. */
+            key: string;
+            kind?: components["schemas"]["KeyKind"];
+            name: string;
         };
         Entity: {
             event: components["schemas"]["DecoderEvent"];
@@ -4824,6 +4938,8 @@ export interface components {
             name: string;
         };
         /** @enum {string} */
+        GroupRadioState: "no_codeplug" | "no_dmr_id" | "same_dmr_id" | "new" | "behind" | "current";
+        /** @enum {string} */
         HeadingSource: "compass" | "course" | "fused" | "gnss" | "sensor";
         /** @description The face's subtitle when a reading has more to say than the lane count. */
         Headline: {
@@ -5018,13 +5134,15 @@ export interface components {
         /** @enum {string} */
         IqOrigin: "radio" | "synthetic" | "derived";
         /** @enum {string} */
-        IssueScope: "settings" | "radio_id" | "contact" | "group_list" | "channel" | "zone" | "scan_list" | "extension";
+        IssueScope: "settings" | "radio_id" | "contact" | "group_list" | "channel" | "zone" | "scan_list" | "key" | "extension";
         /** @enum {string} */
         IssueSeverity: "note" | "adjusted" | "dropped";
         /** @enum {string} */
         ItuRegion: "r1" | "r2" | "r3";
         /** @enum {string} */
         Keeps: "history" | "records" | "clips" | "pictures";
+        /** @enum {string} */
+        KeyKind: "arc4" | "aes128" | "aes256";
         KindSet: string[];
         /**
          * @description How the frontend lays out a kind's events beyond the plain log. Each names fields by
@@ -5307,7 +5425,7 @@ export interface components {
         /** @enum {string} */
         MergeMode: "replace" | "append" | "union";
         /** @enum {string} */
-        MergePart: "contacts" | "group_lists" | "channels" | "zones" | "scan_lists" | "radio_ids" | "settings";
+        MergePart: "contacts" | "group_lists" | "channels" | "zones" | "scan_lists" | "radio_ids" | "keys" | "settings";
         MicrophoneNode: {
             audio?: components["schemas"]["AudioProcessing"];
             /**
@@ -6872,6 +6990,11 @@ export interface components {
             group_list_name_len: number;
             /** Format: int32 */
             group_lists: number;
+            key_kinds: components["schemas"]["KeyKind"][];
+            /** Format: int32 */
+            key_name_len: number;
+            /** Format: int32 */
+            keys: number;
             modes: components["schemas"]["ChannelKind"][];
             powers: components["schemas"]["Power"][];
             /** Format: int32 */
@@ -11128,6 +11251,220 @@ export interface operations {
                 };
             };
             /** @description Radio not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    create_cps_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CpsGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Group stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedRowId"];
+                };
+            };
+            /** @description Unusable field */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description That name is taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_cps_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Group removed; its people and radios stay */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Group not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_cps_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CpsGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Group updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unusable field */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Group not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description That name is taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_cps_group_radio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CpsGroupRadioRequest"];
+            };
+        };
+        responses: {
+            /** @description The radio that joined */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedRowId"];
+                };
+            };
+            /** @description Unusable field */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Group or radio model not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    write_cps_group_radio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Group id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CpsGroupWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description The write is running; poll the job */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CpsJob"];
+                };
+            };
+            /** @description Not confirmed, or the radio lacks a codeplug or DMR ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Group or radio not found */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use sdrmm_wire::cps::{
-    Channel, ChannelMode, Codeplug, ConversionIssue, ConversionReport, IssueScope, IssueSeverity,
-    RadioLimits, ScanTarget, Tone,
+    Channel, ChannelMode, Codeplug, ConversionIssue, ConversionReport, EncryptionKey, IssueScope,
+    IssueSeverity, RadioLimits, ScanTarget, Tone,
 };
 
 use crate::catalog::{UniqueNames, shorten};
@@ -62,6 +62,7 @@ fn kind_name(scope: IssueScope) -> &'static str {
         IssueScope::Channel => "Channel",
         IssueScope::Zone => "Zone",
         IssueScope::ScanList => "Scan list",
+        IssueScope::Key => "Key",
         IssueScope::Settings | IssueScope::Extension => "Item",
     }
 }
@@ -198,6 +199,7 @@ pub fn fit(
 
 struct Renamed {
     radio_ids: Renames,
+    keys: Renames,
     contacts: Renames,
     group_lists: Renames,
     scan_lists: Renames,
@@ -243,6 +245,30 @@ fn drop_what_does_not_fit(out: &mut Codeplug, limits: &RadioLimits, issues: &mut
         "channels",
     );
     keep_radio_ids(out, limits, issues);
+    out.keys.retain(|key| retain_key(key, limits, issues));
+    keep(&mut out.keys, limits.keys, IssueScope::Key, issues, "keys");
+}
+
+fn retain_key(key: &EncryptionKey, limits: &RadioLimits, issues: &mut Issues) -> bool {
+    let reason = if !limits.key_kinds.contains(&key.kind) {
+        format!("this radio has no {}", key.kind.label())
+    } else if key.bytes().is_none() {
+        format!(
+            "{} takes {} hex digits",
+            key.kind.label(),
+            key.kind.key_bytes() * 2
+        )
+    } else {
+        return true;
+    };
+    issues.push(
+        IssueSeverity::Dropped,
+        IssueScope::Key,
+        &key.name,
+        None,
+        reason,
+    );
+    false
 }
 
 fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issues) -> Renamed {
@@ -252,6 +278,13 @@ fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issu
         limits.radio_id_name_len,
         unicode,
         IssueScope::RadioId,
+        issues,
+    );
+    let (key_names, keys) = rename_all(
+        &names_of(out.keys.iter().map(|item| &item.name)),
+        limits.key_name_len,
+        unicode,
+        IssueScope::Key,
         issues,
     );
     let (contact_names, contacts) = rename_all(
@@ -294,6 +327,7 @@ fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issu
         out.radio_ids.iter_mut().map(|item| &mut item.name),
         &radio_id_names,
     );
+    apply_names(out.keys.iter_mut().map(|item| &mut item.name), &key_names);
     apply_names(
         out.contacts.iter_mut().map(|item| &mut item.name),
         &contact_names,
@@ -320,6 +354,7 @@ fn rename_everything(out: &mut Codeplug, limits: &RadioLimits, issues: &mut Issu
 
     Renamed {
         radio_ids,
+        keys,
         contacts,
         group_lists,
         scan_lists,
@@ -482,6 +517,27 @@ fn fit_channels(out: &mut Codeplug, limits: &RadioLimits, renamed: &Renamed, iss
             channel.scan_list = None;
         }
         fit_channel_mode(channel, limits, renamed, issues);
+        fit_key(channel, renamed, issues);
+    }
+}
+
+/// Without its key a radio would talk in the clear on a channel meant to be private, so there it
+/// only listens.
+fn fit_key(channel: &mut Channel, renamed: &Renamed, issues: &mut Issues) {
+    let ChannelMode::Dmr(dmr) = &mut channel.mode else {
+        return;
+    };
+    let had_key = dmr.key.is_some();
+    relink(&mut dmr.key, &renamed.keys, &channel.name, "key", issues);
+    if had_key && dmr.key.is_none() && !channel.rx_only {
+        channel.rx_only = true;
+        issues.push(
+            IssueSeverity::Adjusted,
+            IssueScope::Channel,
+            &channel.name,
+            Some("rx_only"),
+            "receive only, because its key is missing".to_owned(),
+        );
     }
 }
 
@@ -686,13 +742,16 @@ fn retain_channel(channel: &Channel, limits: &RadioLimits, issues: &mut Issues) 
 mod tests {
     use sdrmm_wire::cps::{
         Bandwidth, ChannelKind, Contact, ContactKind, DmrChannel, FmChannel, FrequencyRange,
-        GroupList, Power, RadioFeatures, Zone,
+        GroupList, KeyKind, Power, RadioFeatures, Zone,
     };
 
     use super::*;
 
     fn narrow_limits() -> RadioLimits {
         RadioLimits {
+            keys: 2,
+            key_name_len: 8,
+            key_kinds: vec![KeyKind::Arc4],
             channels: 32,
             contacts: 8,
             group_lists: 2,
@@ -1030,5 +1089,41 @@ mod tests {
         let (fitted, report) = fit(&source, "target", &narrow_limits());
         assert_eq!(fitted.channels, source.channels);
         assert!(report.is_clean(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn a_channel_that_loses_its_key_stops_transmitting() {
+        let mut source = Codeplug::empty();
+        source.keys = vec![
+            EncryptionKey::new("Team", KeyKind::Arc4, 1, &[1, 2, 3, 4, 5]),
+            EncryptionKey::new("Long", KeyKind::Aes256, 2, &[7; 32]),
+        ];
+        source.channels = ["Team", "Long"]
+            .map(|key| Channel {
+                name: key.to_owned(),
+                rx_hz: 145_000_000,
+                tx_hz: 145_000_000,
+                mode: ChannelMode::Dmr(DmrChannel {
+                    key: Some(key.to_owned()),
+                    ..DmrChannel::default()
+                }),
+                ..Channel::default()
+            })
+            .to_vec();
+        let limits = RadioLimits {
+            modes: vec![ChannelKind::Dmr],
+            ..narrow_limits()
+        };
+        let (fitted, report) = fit(&source, "target", &limits);
+        assert_eq!(fitted.keys, source.keys[..1]);
+        assert_eq!(
+            fitted
+                .channels
+                .iter()
+                .map(|channel| channel.rx_only)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(report.dropped(), 2);
     }
 }

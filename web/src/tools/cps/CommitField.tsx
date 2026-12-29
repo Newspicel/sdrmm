@@ -1,0 +1,45 @@
+import { useState } from "react";
+import { Input } from "../../components/BaseControls";
+import { FIELD } from "../../components/controls";
+
+/** A field that hands its text on when left or on Enter, and shows `value` again after. */
+export function CommitField({
+  label,
+  value,
+  onCommit,
+  className = "w-28",
+  secret = false,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  onCommit: (text: string) => void;
+  className?: string;
+  secret?: boolean;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft !== null && draft !== value) {
+      onCommit(draft);
+    }
+    setDraft(null);
+  };
+  return (
+    <Input
+      className={`${FIELD} ${className}`}
+      type={secret ? "password" : "text"}
+      autoComplete="off"
+      aria-label={label}
+      value={draft ?? value}
+      disabled={disabled}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          commit();
+        }
+      }}
+    />
+  );
+}

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { ALERT, BTN, BTN_PRIMARY, BTN_SM, CHIP, FIELD, LABEL } from "../../components/controls";
+import { Segmented } from "../../components/Segmented";
 import { Select } from "../../components/Select";
 import {
   CPS_LIBRARY_KEY,
@@ -16,11 +17,14 @@ import {
   mergeCpsCodeplug,
   radioModelsQuery,
   readRadio,
+  saveCpsCodeplug,
   writeRadio,
 } from "../../lib/api";
 import { failuresShownTogether, useLatestFailure } from "../../lib/mutations";
 import type {
+  Codeplug,
   ConversionReport,
+  CpsCodeplugDetail,
   CpsCodeplugInfo,
   CpsJob,
   CpsPort,
@@ -33,12 +37,14 @@ import {
   anyActive,
   candidateModels,
   describeJob,
+  jobEnded,
   jobPercent,
   landedJob,
   latestJob,
   modelLabel,
   portOptions,
 } from "./cps";
+import { GroupPanel } from "./GroupPanel";
 import { LibraryPanel } from "./LibraryPanel";
 import { ReportView } from "./ReportView";
 
@@ -48,6 +54,13 @@ const CPS_ACTIONS = ["cps-action"] as const;
 
 /** Every radio and codeplug action reports here; the panel shows the newest one's failure. */
 const failures = failuresShownTogether(CPS_ACTIONS);
+
+type View = "codeplug" | "group";
+
+const VIEWS: { value: View; label: string }[] = [
+  { value: "codeplug", label: "Codeplug" },
+  { value: "group", label: "Groups" },
+];
 
 const MERGE_MODES: { value: MergeMode; label: string }[] = [
   { value: "union", label: "Add what is missing" },
@@ -65,15 +78,12 @@ export function CpsPanel() {
   const [modelId, setModelId] = useState("");
   const [userId, setUserId] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
-  const [mergeSource, setMergeSource] = useState(0);
-  const [mergeMode, setMergeMode] = useState<MergeMode>("union");
-  const [targetModel, setTargetModel] = useState("");
+  const [view, setView] = useState<View>("codeplug");
   const [edited, setEdited] = useState<EditReport | null>(null);
   const [name, setName] = useState("");
   const failure = useLatestFailure(CPS_ACTIONS);
 
   const { jobs, job, running } = useJobs(setSelected);
-  const codeplug = useQuery(cpsCodeplugQuery(selected));
 
   const chosenPort: CpsPort | null =
     (ports.data?.ports ?? []).find((entry) => entry.port === port) ?? null;
@@ -83,7 +93,6 @@ export function CpsPanel() {
   );
   const model = modelId === "" ? (offered[0]?.id ?? "") : modelId;
   const users = library.data?.users ?? [];
-  const codeplugs = library.data?.codeplugs ?? [];
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: CPS_LIBRARY_KEY });
@@ -124,17 +133,6 @@ export function CpsPanel() {
     onMutate: () => setEdited(null),
     onSuccess: refresh,
     ...failures,
-  });
-
-  const { convert, mergeIn } = useCodeplugEdits({
-    selected,
-    target: targetModel === "" ? model : targetModel,
-    userId,
-    mergeSource,
-    mergeMode,
-    onReport: setEdited,
-    refresh,
-    refetchCodeplug: codeplug.refetch,
   });
 
   const stop = useMutation({
@@ -206,37 +204,128 @@ export function CpsPanel() {
         </aside>
 
         <div className="flex min-h-0 flex-1 flex-col gap-2">
-          <CodeplugTools
-            models={models.data?.models ?? []}
-            target={targetModel === "" ? model : targetModel}
-            onTarget={setTargetModel}
-            selected={selected}
-            codeplugs={codeplugs}
-            mergeSource={mergeSource}
-            onMergeSource={setMergeSource}
-            mergeMode={mergeMode}
-            onMergeMode={setMergeMode}
-            converting={convert.isPending}
-            onConvert={() => convert.mutate()}
-            merging={mergeIn.isPending}
-            onMerge={() => mergeIn.mutate()}
-          />
-
-          <ReportView report={reportFor(selected, edited, job)} />
-
-          {codeplug.error !== null && <p className={ALERT}>{codeplug.error.message}</p>}
-          {codeplug.data !== undefined && <CodeplugView codeplug={codeplug.data.codeplug} />}
-          {codeplug.data === undefined && codeplug.error === null && (
-            <p className="text-xs text-ink-dim">
-              {selected === null
-                ? "Pick a codeplug on the left, or read one off a radio."
-                : "Loading the codeplug…"}
-            </p>
+          <Segmented label="View" value={view} options={VIEWS} onChange={setView} />
+          {view === "group" && library.data !== undefined && (
+            <GroupPanel
+              library={library.data}
+              models={models.data?.models ?? []}
+              port={port}
+              busy={busy}
+              job={job}
+              failures={failures}
+              onChanged={refresh}
+            />
+          )}
+          {view === "codeplug" && (
+            <CodeplugPane
+              models={models.data?.models ?? []}
+              model={model}
+              userId={userId}
+              selected={selected}
+              codeplugs={library.data?.codeplugs ?? []}
+              report={reportFor(selected, edited, job)}
+              onReport={setEdited}
+              refresh={refresh}
+            />
           )}
         </div>
       </div>
     </div>
   );
+}
+
+function CodeplugPane({
+  models,
+  model,
+  userId,
+  selected,
+  codeplugs,
+  report,
+  onReport,
+  refresh,
+}: {
+  models: readonly RadioModelDescriptor[];
+  model: string;
+  userId: number;
+  selected: number | null;
+  codeplugs: readonly CpsCodeplugInfo[];
+  report: ConversionReport | null;
+  onReport: (edited: EditReport) => void;
+  refresh: () => Promise<void>;
+}) {
+  const codeplug = useQuery(cpsCodeplugQuery(selected));
+  const [mergeSource, setMergeSource] = useState(0);
+  const [mergeMode, setMergeMode] = useState<MergeMode>("union");
+  const [targetModel, setTargetModel] = useState("");
+  const target = targetModel === "" ? model : targetModel;
+  const save = useSave(refresh);
+  const { convert, mergeIn } = useCodeplugEdits({
+    selected,
+    target,
+    userId,
+    mergeSource,
+    mergeMode,
+    onReport,
+    refresh,
+    refetchCodeplug: codeplug.refetch,
+  });
+  return (
+    <>
+      <CodeplugTools
+        models={models}
+        target={target}
+        onTarget={setTargetModel}
+        selected={selected}
+        codeplugs={codeplugs}
+        mergeSource={mergeSource}
+        onMergeSource={setMergeSource}
+        mergeMode={mergeMode}
+        onMergeMode={setMergeMode}
+        converting={convert.isPending}
+        onConvert={() => convert.mutate()}
+        merging={mergeIn.isPending}
+        onMerge={() => mergeIn.mutate()}
+      />
+      <ReportView report={report} />
+      {codeplug.error !== null && <p className={ALERT}>{codeplug.error.message}</p>}
+      {codeplug.data !== undefined && (
+        <CodeplugView
+          key={codeplug.data.id}
+          codeplug={codeplug.data.codeplug}
+          onSave={(next) => save.mutate({ ...codeplug.data, codeplug: next })}
+        />
+      )}
+      {codeplug.data === undefined && codeplug.error === null && (
+        <p className="text-xs text-ink-dim">
+          {selected === null
+            ? "Pick a codeplug on the left, or read one off a radio."
+            : "Loading the codeplug…"}
+        </p>
+      )}
+    </>
+  );
+}
+
+const keyOf = (id: number) => cpsCodeplugQuery(id).queryKey;
+
+/** Shows an edit at once, so the next one builds on it, and reloads what a refused one left. */
+function useSave(refresh: () => Promise<void>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    scope: { id: "cps-codeplug" },
+    mutationFn: async (detail: CpsCodeplugDetail & { codeplug: Codeplug }) =>
+      saveCpsCodeplug(detail.id, {
+        name: detail.name,
+        model_id: detail.model_id,
+        device_id: detail.device_id,
+        user_id: detail.user_id,
+        codeplug: detail.codeplug,
+      }),
+    onMutate: (detail) => queryClient.setQueryData(keyOf(detail.id), detail),
+    onSuccess: refresh,
+    onError: (_, detail) => queryClient.invalidateQueries({ queryKey: keyOf(detail.id) }),
+    ...failures,
+  });
 }
 
 interface EditReport {
@@ -274,12 +363,13 @@ function useJobs(onRead: (codeplugId: number) => void) {
       return;
     }
     const landed = landedJob(seen.current, job);
+    const ended = jobEnded(seen.current, job);
     seen.current = job;
-    if (landed === null) {
+    if (landed === null && !ended) {
       return;
     }
     void queryClient.invalidateQueries({ queryKey: CPS_LIBRARY_KEY });
-    if (landed.kind === "read" && landed.codeplug_id != null) {
+    if (landed?.kind === "read" && landed.codeplug_id != null) {
       onRead(landed.codeplug_id);
     }
   }, [jobs.data, job, queryClient, onRead]);

@@ -77,6 +77,16 @@ pub fn merge(
             &mut issues,
         );
     }
+    if parts.contains(&MergePart::Keys) {
+        take(
+            &mut out.keys,
+            &source.keys,
+            mode,
+            |item| item.name.clone(),
+            IssueScope::Key,
+            &mut issues,
+        );
+    }
     if parts.contains(&MergePart::Settings) {
         out.settings = source.settings.clone();
         out.extensions.clone_from(&source.extensions);

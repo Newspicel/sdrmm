@@ -76,6 +76,7 @@ pub const CHANNELS: Table = Table::new(0x0_4000, 0x30, 1024);
 pub const ZONES: Table = Table::new(0x1_e000, 0x208, 250);
 pub const CONTACTS: Table = Table::new(0x5_e000, 0x15, 10_000);
 pub const GROUP_LISTS: Table = Table::new(0xc_6000, 0x50, 250);
+pub const KEYS: Table = Table::new(0xd_0000, 0x30, 256);
 
 /// The radio deletes a contact by erasing its first byte and leaves the rest behind. No channel
 /// has all its first flags set either.
@@ -127,7 +128,7 @@ mod tests {
 
     #[test]
     fn every_table_lies_in_a_segment() {
-        for table in [SETTINGS, CHANNELS, ZONES, CONTACTS, GROUP_LISTS] {
+        for table in [SETTINGS, CHANNELS, ZONES, CONTACTS, GROUP_LISTS, KEYS] {
             assert!(
                 SEGMENTS
                     .iter()

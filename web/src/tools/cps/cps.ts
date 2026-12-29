@@ -3,6 +3,7 @@ import type {
   CodeplugChannel,
   CodeplugContact,
   CodeplugGroupList,
+  CodeplugKey,
   CodeplugRadioId,
   CodeplugScanList,
   CodeplugZone,
@@ -10,6 +11,7 @@ import type {
   ConversionReport,
   CpsJob,
   CpsPort,
+  GroupRadioState,
   RadioModelDescriptor,
   Tone,
 } from "../../lib/types";
@@ -21,6 +23,7 @@ export interface CodeplugLists {
   zones: CodeplugZone[];
   scanLists: CodeplugScanList[];
   radioIds: CodeplugRadioId[];
+  keys: CodeplugKey[];
 }
 
 export function lists(codeplug: Codeplug): CodeplugLists {
@@ -31,6 +34,7 @@ export function lists(codeplug: Codeplug): CodeplugLists {
     zones: codeplug.zones ?? [],
     scanLists: codeplug.scan_lists ?? [],
     radioIds: codeplug.radio_ids ?? [],
+    keys: codeplug.keys ?? [],
   };
 }
 
@@ -68,7 +72,8 @@ export function channelKind(channel: CodeplugChannel): "fm" | "dmr" {
 export function channelDetail(channel: CodeplugChannel): string {
   if (channel.mode === "dmr") {
     const slot = channel.time_slot === "two" ? "TS2" : "TS1";
-    return `CC${channel.color_code} ${slot} ${channel.contact ?? "-"}`;
+    const key = channel.key == null ? "" : ` · ${channel.key}`;
+    return `CC${channel.color_code} ${slot} ${channel.contact ?? "-"}${key}`;
   }
   const width = channel.bandwidth === "wide" ? "25 kHz" : "12.5 kHz";
   return `${width}  ${formatTone(channel.rx_tone)} / ${formatTone(channel.tx_tone)}`;
@@ -102,6 +107,24 @@ export function landedJob(seen: CpsJob | null | undefined, now: CpsJob | null): 
     return null;
   }
   return seen === null || seen.id !== now.id || jobIsActive(seen) ? now : null;
+}
+
+/** Whether the job on screen stopped, well or not, since the poll that showed `seen`. */
+export function jobEnded(seen: CpsJob | null | undefined, now: CpsJob | null): boolean {
+  return seen != null && now?.id === seen.id && jobIsActive(seen) && !jobIsActive(now);
+}
+
+export const GROUP_STATES: Record<GroupRadioState, { label: string; tone: string }> = {
+  no_codeplug: { label: "No codeplug", tone: "text-ink-faint" },
+  no_dmr_id: { label: "No DMR ID", tone: "text-warn" },
+  same_dmr_id: { label: "DMR ID taken twice", tone: "text-danger" },
+  new: { label: "Not written", tone: "text-ink-dim" },
+  behind: { label: "Out of date", tone: "text-warn" },
+  current: { label: "Up to date", tone: "text-ok" },
+};
+
+export function groupRadioIsWritable(state: GroupRadioState): boolean {
+  return state === "new" || state === "behind" || state === "current";
 }
 
 export function anyActive(jobs: readonly CpsJob[]): boolean {

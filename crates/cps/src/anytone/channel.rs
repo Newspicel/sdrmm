@@ -1,8 +1,11 @@
+use std::cmp::Ordering;
+
 use sdrmm_wire::cps::{
     Admit, Bandwidth, Channel, ChannelMode, ConversionIssue, DmrChannel, FmChannel, IssueScope,
     IssueSeverity, Power, TimeSlot, Tone,
 };
 
+use super::keys::KeySlots;
 use crate::{
     bits::{
         get_bcd8_be, get_bit, get_bits, get_u8, get_u16_le, get_u32_le, is_erased, read_utf16,
@@ -34,15 +37,20 @@ const SCAN_LIST_INDEX: usize = 0x001b;
 const GROUP_LIST_INDEX: usize = 0x001c;
 const COLOR_CODE: usize = 0x0020;
 const DMR_FLAGS: usize = 0x0021;
+const TX_COLOR_CODE: usize = 0x0043;
 const NAME: usize = 0x0044;
 
 const MODE_BIT: u8 = 0;
 const LEVEL_BIT: u8 = 2;
+const ANALOGUE: u8 = 0;
+/// Two more modes mix both; they count as digital and stay as they are.
+const DIGITAL: u8 = 1;
 const BANDWIDTH_BIT: u8 = 4;
 const REPEATER_BIT: u8 = 6;
 
-const TX_SIGNALING_BIT: u8 = 0;
-const RX_SIGNALING_BIT: u8 = 2;
+const TX_PROHIBIT_BIT: u8 = 5;
+const RX_SIGNALING_BIT: u8 = 0;
+const TX_SIGNALING_BIT: u8 = 2;
 const SIGNALING_NONE: u8 = 0;
 const SIGNALING_CTCSS: u8 = 1;
 const SIGNALING_DCS: u8 = 2;
@@ -52,14 +60,11 @@ const TIME_SLOT_BIT: u8 = 0;
 
 const CUSTOM_CTCSS_INDEX: u8 = 0x33;
 const NO_INDEX: u8 = 0xff;
-const NO_CONTACT: u32 = u32::MAX;
+/// The radio refuses to start over any higher number in a channel.
+const NO_CONTACT: u32 = 9999;
 
 #[must_use]
-pub fn is_valid(data: &[u8]) -> bool {
-    !is_erased(data) && !read_utf16(data, NAME, NAME_UNITS).is_empty() && rx_hz(data) != 0
-}
-
-fn rx_hz(data: &[u8]) -> u64 {
+pub fn rx_hz(data: &[u8]) -> u64 {
     u64::from(get_bcd8_be(data, RX_FREQUENCY)) * 10
 }
 
@@ -69,6 +74,15 @@ fn tx_hz(data: &[u8]) -> u64 {
         2 => rx_hz(data).saturating_sub(offset),
         1 => rx_hz(data).saturating_add(offset),
         _ => rx_hz(data),
+    }
+}
+
+/// The transmit side follows, unless it was set apart on purpose.
+fn put_color_code(data: &mut [u8], color_code: u8) {
+    let held = get_u8(data, COLOR_CODE);
+    if held != color_code || get_u8(data, TX_COLOR_CODE) == held {
+        set_u8(data, COLOR_CODE, color_code);
+        set_u8(data, TX_COLOR_CODE, color_code);
     }
 }
 
@@ -207,15 +221,16 @@ pub struct Links {
     pub group_lists: SlotNames,
     pub scan_lists: SlotNames,
     pub radio_ids: SlotNames,
+    pub keys: KeySlots,
 }
 
 #[must_use]
 pub fn decode(data: &[u8], links: &Links, names: &mut UniqueNames) -> Option<Channel> {
-    if !is_valid(data) {
+    if is_erased(data) || rx_hz(data) == 0 {
         return None;
     }
     let raw_name = read_utf16(data, NAME, NAME_UNITS);
-    let digital = get_bits(data, MODE_FLAGS, MODE_BIT, 2) != 0;
+    let digital = get_bits(data, MODE_FLAGS, MODE_BIT, 2) != ANALOGUE;
     let mode = if digital {
         ChannelMode::Dmr(DmrChannel {
             color_code: get_u8(data, COLOR_CODE).min(15),
@@ -225,11 +240,14 @@ pub fn decode(data: &[u8], links: &Links, names: &mut UniqueNames) -> Option<Cha
                 TimeSlot::One
             },
             contact: match get_u32_le(data, CONTACT_INDEX) {
-                NO_CONTACT => None,
+                NO_CONTACT.. => None,
                 raw => Some(links.contacts.link(raw as usize, "contact")),
             },
             group_list: linked(data, GROUP_LIST_INDEX, &links.group_lists, "group list"),
-            radio_id: linked(data, RADIO_ID_INDEX, &links.radio_ids, "radio ID"),
+            radio_id: links
+                .radio_ids
+                .name(usize::from(get_u8(data, RADIO_ID_INDEX))),
+            key: links.keys.of_channel(data),
             admit: dmr_admit_from(get_bits(data, ADMIT_FLAGS, ADMIT_BIT, 2)),
         })
     } else {
@@ -260,32 +278,41 @@ pub fn decode(data: &[u8], links: &Links, names: &mut UniqueNames) -> Option<Cha
         rx_hz: rx_hz(data),
         tx_hz: tx_hz(data),
         power: power_from(get_bits(data, MODE_FLAGS, LEVEL_BIT, 2)),
-        rx_only: false,
+        rx_only: get_bit(data, SIGNALING_FLAGS, TX_PROHIBIT_BIT),
         timeout_s: None,
         scan_list: linked(data, SCAN_LIST_INDEX, &links.scan_lists, "scan list"),
         mode,
     })
 }
 
-pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
-    set_bcd8_be(data, RX_FREQUENCY, (channel.rx_hz / 10) as u32);
+fn put_shift(data: &mut [u8], channel: &Channel) {
+    let direction = match channel.tx_hz.cmp(&channel.rx_hz) {
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+        Ordering::Less => 2,
+    };
     let offset = channel.tx_hz.abs_diff(channel.rx_hz);
-    if offset != 0 {
-        set_bcd8_be(data, TX_OFFSET, (offset / 10) as u32);
-        set_bits(
-            data,
-            MODE_FLAGS,
-            REPEATER_BIT,
-            2,
-            if channel.tx_hz > channel.rx_hz { 1 } else { 2 },
-        );
-    } else if get_bcd8_be(data, TX_OFFSET) != 0 {
-        set_bcd8_be(data, TX_OFFSET, 0);
-        set_bits(data, MODE_FLAGS, REPEATER_BIT, 2, 0);
+    set_bcd8_be(data, TX_OFFSET, (offset / 10) as u32);
+    set_bits(data, MODE_FLAGS, REPEATER_BIT, 2, direction);
+}
+
+/// What a channel points at besides the entries it names.
+pub struct Targets<'a> {
+    pub catalog: &'a Catalog,
+    /// The ID a channel without one of its own uses, by its place in the list.
+    pub default_radio_id: u8,
+    pub keys: &'a KeySlots,
+}
+
+pub fn encode(data: &mut [u8], channel: &Channel, targets: &Targets) {
+    let catalog = targets.catalog;
+    set_bcd8_be(data, RX_FREQUENCY, (channel.rx_hz / 10) as u32);
+    if tx_hz(data) != channel.tx_hz {
+        put_shift(data, channel);
     }
     set_bits(data, MODE_FLAGS, LEVEL_BIT, 2, power_to(channel.power));
+    set_bit(data, SIGNALING_FLAGS, TX_PROHIBIT_BIT, channel.rx_only);
     set_u8(data, SCAN_LIST_INDEX, NO_INDEX);
-    set_u8(data, GROUP_LIST_INDEX, NO_INDEX);
     if let Some(index) = channel
         .scan_list
         .as_deref()
@@ -297,7 +324,7 @@ pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
 
     match &channel.mode {
         ChannelMode::Fm(fm) => {
-            set_bits(data, MODE_FLAGS, MODE_BIT, 2, 0);
+            set_bits(data, MODE_FLAGS, MODE_BIT, 2, ANALOGUE);
             set_bit(
                 data,
                 MODE_FLAGS,
@@ -309,11 +336,13 @@ pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
             set_bits(data, ADMIT_FLAGS, ADMIT_BIT, 2, fm_admit_to(fm.admit));
         }
         ChannelMode::Dmr(dmr) => {
-            set_bits(data, MODE_FLAGS, MODE_BIT, 2, 1);
-            set_bit(data, MODE_FLAGS, BANDWIDTH_BIT, false);
+            if get_bits(data, MODE_FLAGS, MODE_BIT, 2) == ANALOGUE {
+                set_bits(data, MODE_FLAGS, MODE_BIT, 2, DIGITAL);
+                set_bit(data, MODE_FLAGS, BANDWIDTH_BIT, false);
+            }
             write_tone(data, None, RX_SIGNALING_BIT, RX_CTCSS, RX_DCS);
             write_tone(data, None, TX_SIGNALING_BIT, TX_CTCSS, TX_DCS);
-            set_u8(data, COLOR_CODE, dmr.color_code.min(15));
+            put_color_code(data, dmr.color_code.min(15));
             set_bit(
                 data,
                 DMR_FLAGS,
@@ -326,17 +355,15 @@ pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
                 dmr.contact
                     .as_deref()
                     .and_then(|name| catalog.contacts.index_of(name))
-                    .filter(|index| *index != NO_CONTACT)
+                    .filter(|index| *index < NO_CONTACT)
                     .unwrap_or(NO_CONTACT),
             );
-            if let Some(index) = dmr
+            let group_list = dmr
                 .group_list
                 .as_deref()
                 .and_then(|name| catalog.group_lists.index_of(name))
-                .and_then(|index| u8::try_from(index).ok())
-            {
-                set_u8(data, GROUP_LIST_INDEX, index);
-            }
+                .and_then(|index| u8::try_from(index).ok());
+            set_u8(data, GROUP_LIST_INDEX, group_list.unwrap_or(NO_INDEX));
             set_u8(
                 data,
                 RADIO_ID_INDEX,
@@ -344,9 +371,11 @@ pub fn encode(data: &mut [u8], channel: &Channel, catalog: &Catalog) {
                     .as_deref()
                     .and_then(|name| catalog.radio_ids.index_of(name))
                     .and_then(|index| u8::try_from(index).ok())
-                    .filter(|index| *index != NO_INDEX)
-                    .unwrap_or(NO_INDEX),
+                    .unwrap_or(targets.default_radio_id),
             );
+            if !targets.keys.is_empty() {
+                targets.keys.put_channel(data, dmr.key.as_deref());
+            }
             set_bits(data, ADMIT_FLAGS, ADMIT_BIT, 2, dmr_admit_to(dmr.admit));
         }
     }
@@ -360,7 +389,7 @@ fn linked(data: &[u8], at: usize, slots: &SlotNames, kind: &str) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use sdrmm_wire::cps::Codeplug;
+    use sdrmm_wire::cps::{ChannelKind, Codeplug};
 
     use super::*;
 
@@ -397,6 +426,18 @@ mod tests {
         Catalog::of(&codeplug)
     }
 
+    fn put(data: &mut [u8], channel: &Channel) {
+        encode(
+            data,
+            channel,
+            &Targets {
+                catalog: &catalog(),
+                default_radio_id: 1,
+                keys: &KeySlots::default(),
+            },
+        );
+    }
+
     fn slots(names: &[&str]) -> SlotNames {
         let mut slots = SlotNames::default();
         for (slot, name) in names.iter().enumerate() {
@@ -411,6 +452,7 @@ mod tests {
             group_lists: slots(&["TG list"]),
             scan_lists: slots(&["Local scan"]),
             radio_ids: slots(&["Home", "Portable"]),
+            keys: KeySlots::default(),
         }
     }
 
@@ -436,7 +478,7 @@ mod tests {
             }),
         };
         let mut data = [0u8; CHANNEL_SIZE];
-        encode(&mut data, &channel, &catalog());
+        put(&mut data, &channel);
         let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded, channel);
     }
@@ -462,7 +504,7 @@ mod tests {
             let mut channel = toned(rx, tx);
             assert!(share_custom_tone(&mut channel).is_none());
             let mut data = [0u8; CHANNEL_SIZE];
-            encode(&mut data, &channel, &catalog());
+            put(&mut data, &channel);
             let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
             assert_eq!(decoded.mode, toned(rx, tx).mode);
         }
@@ -494,17 +536,18 @@ mod tests {
                 contact: Some("Worldwide".to_owned()),
                 group_list: Some("TG list".to_owned()),
                 radio_id: Some("Portable".to_owned()),
+                key: None,
                 admit: Admit::ColorCodeFree,
             }),
         };
         let mut data = [0u8; CHANNEL_SIZE];
-        encode(&mut data, &channel, &catalog());
+        put(&mut data, &channel);
         let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded, channel);
     }
 
     #[test]
-    fn the_first_radio_id_and_no_radio_id_are_told_apart() {
+    fn a_channel_without_an_id_of_its_own_takes_the_default_one() {
         let mut channel = Channel {
             name: "TG Home".to_owned(),
             rx_hz: 439_012_500,
@@ -516,17 +559,89 @@ mod tests {
             ..Default::default()
         };
         let mut data = [0u8; CHANNEL_SIZE];
-        encode(&mut data, &channel, &catalog());
+        put(&mut data, &channel);
         assert_eq!(get_u8(&data, RADIO_ID_INDEX), 0);
         assert_eq!(get_u32_le(&data, CONTACT_INDEX), NO_CONTACT);
         let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
         assert_eq!(decoded.mode, channel.mode);
 
         channel.mode = ChannelMode::Dmr(DmrChannel::default());
-        encode(&mut data, &channel, &catalog());
-        assert_eq!(get_u8(&data, RADIO_ID_INDEX), NO_INDEX);
-        let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
-        assert_eq!(decoded.mode, channel.mode);
+        put(&mut data, &channel);
+        assert_eq!(get_u8(&data, RADIO_ID_INDEX), 1);
+    }
+
+    #[test]
+    fn transmitting_follows_the_colour_code_and_the_receive_only_setting() {
+        let mut channel = Channel {
+            name: "Net".to_owned(),
+            rx_hz: 439_012_500,
+            tx_hz: 439_012_500,
+            rx_only: true,
+            mode: ChannelMode::Dmr(DmrChannel {
+                color_code: 5,
+                ..DmrChannel::default()
+            }),
+            ..Default::default()
+        };
+        let mut data = [0u8; CHANNEL_SIZE];
+        put(&mut data, &channel);
+        assert_eq!([data[COLOR_CODE], data[TX_COLOR_CODE]], [5, 5]);
+        assert_eq!(data[SIGNALING_FLAGS], 0x20);
+        channel.rx_only = false;
+        data[TX_COLOR_CODE] = 9;
+        put(&mut data, &channel);
+        assert_eq!([data[COLOR_CODE], data[TX_COLOR_CODE]], [5, 9]);
+        assert_eq!(data[SIGNALING_FLAGS], 0);
+    }
+
+    #[test]
+    fn a_tone_is_marked_on_the_side_it_belongs_to() {
+        let mut channel = toned(0, 1000);
+        if let ChannelMode::Fm(fm) = &mut channel.mode {
+            fm.rx_tone = None;
+        }
+        let mut data = [0u8; CHANNEL_SIZE];
+        put(&mut data, &channel);
+        assert_eq!(data[SIGNALING_FLAGS], 0x04);
+    }
+
+    /// What a factory reset stores, one channel of each mode.
+    #[test]
+    fn a_factory_channel_encodes_back_to_the_same_bytes() {
+        for mode in 0..4 {
+            let mut data = [0u8; CHANNEL_SIZE];
+            data[..0x12].copy_from_slice(&[
+                0x43,
+                0x55,
+                0x25,
+                0,
+                0,
+                0,
+                0x01,
+                0,
+                0x1c + mode,
+                0,
+                0x15,
+                0x15,
+                0x13,
+                0,
+                0x13,
+                0,
+                0x26,
+                0x05,
+            ]);
+            data[COLOR_CODE] = 1;
+            data[TX_COLOR_CODE] = 1;
+            data[0x34] = 0x08;
+            data[0x3f] = 0x0d;
+            write_utf16(&mut data, NAME, "Channel 1", NAME_UNITS);
+            let decoded = decode(&data, &links(), &mut UniqueNames::default()).expect("valid");
+            assert_eq!(decoded.mode.kind() == ChannelKind::Fm, mode == 0);
+            assert!(!decoded.rx_only);
+            let mut again = data;
+            put(&mut again, &decoded);
+            assert_eq!(again, data, "mode {mode}");
+        }
     }
 
     #[test]
@@ -544,12 +659,12 @@ mod tests {
             tx_hz: 145_500_000,
             ..Default::default()
         };
-        encode(&mut data, &channel, &catalog());
+        put(&mut data, &channel);
         assert_eq!(get_bits(&data, MODE_FLAGS, REPEATER_BIT, 2), 0);
         assert_eq!(tx_hz(&data), 145_500_000);
 
         channel.tx_hz = 145_000_000;
-        encode(&mut data, &channel, &catalog());
+        put(&mut data, &channel);
         assert_eq!(get_bits(&data, MODE_FLAGS, REPEATER_BIT, 2), 2);
         assert_eq!(tx_hz(&data), 145_000_000);
     }
@@ -558,7 +673,7 @@ mod tests {
     fn the_mode_and_signalling_bits_match_the_bytes_a_real_radio_holds() {
         let mut fm = [0u8; CHANNEL_SIZE];
         fm[MODE_FLAGS] = 0x08;
-        fm[SIGNALING_FLAGS] = 0x05;
+        fm[SIGNALING_FLAGS] = 0x25;
         fm[TX_CTCSS] = 0x29;
         fm[RX_CTCSS] = 0x29;
         write_utf16(&mut fm, NAME, "MT6 FM", NAME_UNITS);
@@ -567,6 +682,7 @@ mod tests {
         let ChannelMode::Fm(params) = &decoded.mode else {
             panic!("byte 0x08 bit 0 clear means an FM channel");
         };
+        assert!(decoded.rx_only);
         assert_eq!(params.rx_tone, Some(Tone::Ctcss { decihertz: 2035 }));
         assert_eq!(params.tx_tone, Some(Tone::Ctcss { decihertz: 2035 }));
 

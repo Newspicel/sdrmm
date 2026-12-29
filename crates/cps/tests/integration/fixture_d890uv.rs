@@ -2,7 +2,7 @@
 
 use sdrmm_cps::{Image, image::changed_blocks, models};
 
-const FIXTURE: &[u8] = include_bytes!("../../../../fixtures/cps/anytone-d890uv-v100.img");
+const FIXTURE: &[u8] = include_bytes!("../../../../fixtures/cps/anytone-d890uv.img");
 
 fn fixture() -> Image {
     Image::from_bytes(FIXTURE).expect("the recorded D890UV image parses")

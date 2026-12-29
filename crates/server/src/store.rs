@@ -46,6 +46,8 @@ pub enum StoreError {
     CpsDeviceNotFound(i64),
     #[error("codeplug {0} not found")]
     CpsCodeplugNotFound(i64),
+    #[error("radio group {0} not found")]
+    CpsGroupNotFound(i64),
     #[error("that {0} is not usable")]
     CpsField(&'static str),
     #[error("that name is already taken")]
@@ -516,6 +518,22 @@ const MIGRATIONS: &[&str] = &[
         book TEXT NOT NULL,
         PRIMARY KEY (workspace_id, node)
     );
+    ",
+    "
+    -- What a radio was last written with, to tell when the codeplug its group shares moved on.
+    ALTER TABLE cps_devices ADD COLUMN written TEXT;
+    ALTER TABLE cps_devices ADD COLUMN written_at TEXT;
+    CREATE TABLE cps_groups (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        codeplug_id INTEGER REFERENCES cps_codeplugs(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE cps_group_radios (
+        group_id INTEGER NOT NULL REFERENCES cps_groups(id) ON DELETE CASCADE,
+        device_id INTEGER NOT NULL REFERENCES cps_devices(id) ON DELETE CASCADE,
+        PRIMARY KEY (group_id, device_id)
+    ) WITHOUT ROWID;
     ",
 ];
 
@@ -2613,6 +2631,7 @@ mod atlas;
 mod audio_fx_lift;
 mod coherent_break;
 mod cps;
+mod cps_groups;
 mod history;
 mod legacy_logins;
 mod log_groups;
@@ -2626,6 +2645,7 @@ mod sky_readings;
 mod steps;
 mod upgraded;
 
+pub(crate) use cps_groups::GroupRow;
 pub(crate) use legacy_logins::LegacyLogins;
 pub(crate) use phones::{OfferFailure, OfferRow, PairWrite, PhoneRow};
 pub(crate) use sessions::SessionRow;

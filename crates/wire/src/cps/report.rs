@@ -23,6 +23,7 @@ pub enum IssueScope {
     Channel,
     Zone,
     ScanList,
+    Key,
     Extension,
 }
 

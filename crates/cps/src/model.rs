@@ -1,6 +1,15 @@
+use std::time::Duration;
+
 use sdrmm_wire::cps::{Codeplug, ConversionReport, RadioIdent, RadioLimits, RadioModelDescriptor};
 
 use crate::{CpsError, Image, Region, SerialLink};
+
+/// A radio that starts over after every session, and drops off its port while it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Restart {
+    pub leaves_within: Duration,
+    pub back_within: Duration,
+}
 
 pub trait RadioSession: Send {
     fn identify(&mut self) -> Result<RadioIdent, CpsError>;
@@ -10,6 +19,15 @@ pub trait RadioSession: Send {
     fn erase_unit(&self, addr: u32) -> Option<Region> {
         let _ = addr;
         None
+    }
+    /// Blocks of an erase unit that need no write, or take none.
+    fn skips(&self, addr: u32, data: &[u8]) -> bool {
+        let _ = (addr, data);
+        false
+    }
+    /// The radio keeps what it was sent only once the session ends, so a write is all or nothing.
+    fn writes_at_once(&self) -> bool {
+        false
     }
     fn read(&mut self, addr: u32, buffer: &mut [u8]) -> Result<(), CpsError>;
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), CpsError>;
@@ -24,6 +42,16 @@ pub trait RadioModel: Send + Sync {
     }
 
     fn regions(&self) -> &'static [Region];
+
+    /// What to read besides, found in what the regions held.
+    fn listed(&self, image: &Image) -> Vec<Region> {
+        let _ = image;
+        Vec::new()
+    }
+
+    fn restart(&self) -> Option<Restart> {
+        None
+    }
 
     fn baud(&self) -> u32 {
         115_200

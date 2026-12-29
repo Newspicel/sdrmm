@@ -43,6 +43,7 @@ mod arrays;
 mod atlas;
 mod audio_recordings;
 mod cps;
+mod cps_groups;
 mod decoderlog;
 mod denoise;
 mod devices;
@@ -361,6 +362,7 @@ impl From<StoreError> for AppError {
             | StoreError::CpsUserNotFound(_)
             | StoreError::CpsDeviceNotFound(_)
             | StoreError::CpsCodeplugNotFound(_)
+            | StoreError::CpsGroupNotFound(_)
             | StoreError::AccountNotFound(_)
             | StoreError::NanoVnaAntennaNotFound(_)
             | StoreError::NanoVnaMeasurementNotFound(_) => {
@@ -589,6 +591,7 @@ pub(crate) fn openapi_router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_about))
         .routes(routes!(get_license_text))
         .merge(arrays::routes())
+        .merge(cps_groups::routes())
         .merge(processors::routes())
         .merge(phones::routes())
         .merge(missions::routes())

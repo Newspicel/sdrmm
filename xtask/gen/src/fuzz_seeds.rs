@@ -11,7 +11,7 @@ const SEED_TONE: f32 = 0.05;
 
 const DV_MODES: [&str; 7] = ["dmr", "dpmr", "dstar", "m17", "nxdn", "p25", "ysf"];
 
-const CODEPLUGS: [&str; 2] = ["anytone-d890uv-v100.img", "radtel-rt4d-handbuilt.img"];
+const CODEPLUGS: [&str; 2] = ["anytone-d890uv.img", "radtel-rt4d-handbuilt.img"];
 
 const BITSTREAMS: [(u8, &str); 9] = [
     (0, "tone_48k_mono.mp2"),

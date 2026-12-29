@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use crate::{
     CpsError, Image, RadioModel, RadioSession, Region, RegionKind, bits::is_erased,
     image::changed_blocks,
@@ -37,65 +35,104 @@ struct Unit {
 /// What a write sends, in steps that each leave the radio consistent.
 pub struct WritePlan {
     units: Vec<Unit>,
+    at_once: bool,
 }
 
 impl WritePlan {
+    /// Reads what else an erase would take along, so it can be sent back with the changes.
     pub fn new(
-        session: &dyn RadioSession,
+        session: &mut dyn RadioSession,
         before: &Image,
         after: &Image,
+        control: &dyn TransferControl,
     ) -> Result<Self, CpsError> {
         let block = session.block_size().max(1);
-        let mut wanted = before.clone();
-        for (addr, data) in after.segments() {
-            wanted.put(addr, data);
-        }
-        let mut erased = BTreeSet::new();
+        let changes = changed_blocks(before, after, block);
+        let mut regions = Vec::new();
         let mut units = Vec::new();
-        for (addr, data) in changed_blocks(before, after, block) {
-            let Some(region) = session.erase_unit(addr) else {
-                units.push(Unit {
+        for (addr, data) in changes {
+            match session.erase_unit(addr) {
+                None => units.push(Unit {
                     blocks: vec![(addr, data)],
                     erases: false,
-                });
-                continue;
-            };
-            if erased.insert(region.addr) {
-                units.push(Unit {
-                    blocks: region_blocks(&wanted, region, block)?,
-                    erases: true,
-                });
+                }),
+                Some(region) if !regions.contains(&region) => regions.push(region),
+                Some(_) => {}
             }
         }
-        Ok(Self { units })
+        let total = regions.iter().map(|region| u64::from(region.len)).sum();
+        let mut done = 0;
+        for region in regions {
+            let mut data = Vec::with_capacity(region.len as usize);
+            for addr in (region.addr..region.end()).step_by(block as usize) {
+                if control.cancelled() {
+                    return Err(CpsError::Cancelled);
+                }
+                let take = block.min(region.end() - addr) as usize;
+                if let Some(held) = before.get(addr, take) {
+                    data.extend_from_slice(held);
+                } else {
+                    let at = data.len();
+                    data.resize(at + take, 0);
+                    session.read(addr, &mut data[at..])?;
+                }
+                done += take as u64;
+                control.report(Progress {
+                    step: "preparing".to_owned(),
+                    done,
+                    total,
+                });
+            }
+            after.copy_onto(region.addr, &mut data);
+            units.push(Unit {
+                blocks: unit_blocks(session, region, &data, block),
+                erases: true,
+            });
+        }
+        Ok(Self {
+            units,
+            at_once: session.writes_at_once(),
+        })
     }
 
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.units
-            .iter()
-            .flat_map(|unit| &unit.blocks)
-            .map(|(_, data)| data.len() as u64)
-            .sum()
+        self.units.iter().map(Unit::bytes).sum()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
     }
 }
 
-fn region_blocks(
-    image: &Image,
+impl Unit {
+    fn bytes(&self) -> u64 {
+        self.blocks.iter().map(|(_, data)| data.len() as u64).sum()
+    }
+}
+
+/// An empty unit still takes one block, since only a write erases what it held.
+fn unit_blocks(
+    session: &dyn RadioSession,
     region: Region,
+    data: &[u8],
     block: u32,
-) -> Result<Vec<(u32, Vec<u8>)>, CpsError> {
-    let data = image
-        .get(region.addr, region.len as usize)
-        .ok_or(CpsError::MissingRegion {
-            addr: region.addr,
-            len: region.len as usize,
-        })?;
-    Ok((region.addr..)
-        .step_by(block as usize)
-        .zip(data.chunks(block as usize))
-        .map(|(addr, block)| (addr, block.to_vec()))
-        .collect())
+) -> Vec<(u32, Vec<u8>)> {
+    let all = || {
+        (region.addr..)
+            .step_by(block as usize)
+            .zip(data.chunks(block as usize))
+    };
+    let own = |block: (u32, &[u8])| (block.0, block.1.to_vec());
+    let mut blocks: Vec<_> = all()
+        .filter(|(addr, data)| !session.skips(*addr, data))
+        .map(own)
+        .collect();
+    if blocks.is_empty() {
+        blocks.extend(all().take(1).map(own));
+    }
+    blocks
 }
 
 pub struct Transfer;
@@ -106,56 +143,54 @@ impl Transfer {
         session: &mut dyn RadioSession,
         control: &dyn TransferControl,
     ) -> Result<Image, CpsError> {
-        let total = model.transfer_bytes();
-        let block = session.block_size().max(1);
         let mut image = Image::new();
-        let mut done = 0u64;
-
-        for region in model.regions() {
-            let chunk = chunk_size(region.kind, block);
-            let mut empty_run = 0u32;
-            let mut offset = 0u32;
-            while offset < region.len {
-                if control.cancelled() {
-                    return Err(CpsError::Cancelled);
-                }
-                let take = chunk.min(region.len - offset);
-                let addr = region.addr + offset;
-                image.allocate(addr, take, model.erased_byte());
-                let Some(slot) = image.get_mut(addr, take as usize) else {
-                    return Err(CpsError::MissingRegion {
-                        addr,
-                        len: take as usize,
-                    });
-                };
-                session.read(addr, slot)?;
-                let empty = is_erased(slot);
-                offset += take;
-                done += u64::from(take);
-                control.report(Progress {
-                    step: region.name.to_owned(),
-                    done,
-                    total,
-                });
-                if let RegionKind::Sparse {
-                    stop_after_empty, ..
-                } = region.kind
-                {
-                    empty_run = if empty { empty_run + 1 } else { 0 };
-                    if empty_run >= stop_after_empty {
-                        done += u64::from(region.len - offset);
-                        break;
-                    }
-                }
-            }
-        }
-
+        let mut sweep = Sweep {
+            session,
+            control,
+            erased: model.erased_byte(),
+            done: 0,
+            total: model.transfer_bytes(),
+        };
+        sweep.read(model.regions(), &mut image)?;
+        let listed = model.listed(&image);
+        sweep.total += listed
+            .iter()
+            .map(|region| u64::from(region.len))
+            .sum::<u64>();
+        sweep.read(&listed, &mut image)?;
         control.report(Progress {
             step: "done".to_owned(),
-            done: total,
-            total,
+            done: sweep.total,
+            total: sweep.total,
         });
         Ok(image)
+    }
+
+    /// Reads back what a write sent.
+    pub fn verify(
+        session: &mut dyn RadioSession,
+        plan: &WritePlan,
+        control: &dyn TransferControl,
+    ) -> Result<(), CpsError> {
+        let total = plan.bytes();
+        let mut done = 0;
+        for (addr, wanted) in plan.units.iter().flat_map(|unit| &unit.blocks) {
+            if control.cancelled() {
+                return Err(CpsError::Cancelled);
+            }
+            let mut held = vec![0; wanted.len()];
+            session.read(*addr, &mut held)?;
+            if held != *wanted {
+                return Err(CpsError::NotKept { addr: *addr });
+            }
+            done += wanted.len() as u64;
+            control.report(Progress {
+                step: "checking".to_owned(),
+                done,
+                total,
+            });
+        }
+        Ok(())
     }
 
     /// Cancelling takes effect between the steps of the plan, never inside an erased stretch.
@@ -166,8 +201,8 @@ impl Transfer {
     ) -> Result<u64, CpsError> {
         let total = plan.bytes();
         let mut done = 0u64;
-        for unit in &plan.units {
-            if control.cancelled() {
+        for (index, unit) in plan.units.iter().enumerate() {
+            if control.cancelled() && !(plan.at_once && index > 0) {
                 return Err(CpsError::Cancelled);
             }
             let mut attempt = 1;
@@ -178,13 +213,62 @@ impl Transfer {
                 tracing::warn!(%error, attempt, "a radio write is sent again");
                 attempt += 1;
             }
-            done += unit
-                .blocks
-                .iter()
-                .map(|(_, data)| data.len() as u64)
-                .sum::<u64>();
+            done += unit.bytes();
         }
         Ok(done)
+    }
+}
+
+struct Sweep<'a> {
+    session: &'a mut dyn RadioSession,
+    control: &'a dyn TransferControl,
+    erased: u8,
+    done: u64,
+    total: u64,
+}
+
+impl Sweep<'_> {
+    fn read(&mut self, regions: &[Region], image: &mut Image) -> Result<(), CpsError> {
+        let block = self.session.block_size().max(1);
+        for region in regions {
+            let chunk = chunk_size(region.kind, block);
+            let mut empty_run = 0u32;
+            let mut offset = 0u32;
+            while offset < region.len {
+                if self.control.cancelled() {
+                    return Err(CpsError::Cancelled);
+                }
+                let take = chunk.min(region.len - offset);
+                let addr = region.addr + offset;
+                image.allocate(addr, take, self.erased);
+                let slot = image
+                    .get_mut(addr, take as usize)
+                    .ok_or(CpsError::MissingRegion {
+                        addr,
+                        len: take as usize,
+                    })?;
+                self.session.read(addr, slot)?;
+                let empty = is_erased(slot);
+                offset += take;
+                self.done += u64::from(take);
+                self.control.report(Progress {
+                    step: region.name.to_owned(),
+                    done: self.done,
+                    total: self.total,
+                });
+                if let RegionKind::Sparse {
+                    stop_after_empty, ..
+                } = region.kind
+                {
+                    empty_run = if empty { empty_run + 1 } else { 0 };
+                    if empty_run >= stop_after_empty {
+                        self.done += u64::from(region.len - offset);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -353,7 +437,7 @@ mod tests {
     fn only_changed_blocks_reach_the_radio() {
         let mut session = StubSession::default();
         let (before, after) = one_byte_apart();
-        let plan = WritePlan::new(&session, &before, &after).expect("plan");
+        let plan = WritePlan::new(&mut session, &before, &after, &Silent).expect("plan");
         let sent = Transfer::write(&mut session, &plan, &Silent).expect("write");
         assert_eq!(sent, 16);
         assert_eq!(session.writes.load(Ordering::Relaxed), 1);
@@ -375,7 +459,7 @@ mod tests {
             ..StubSession::default()
         };
         let (before, after) = one_byte_apart();
-        let plan = WritePlan::new(&session, &before, &after).expect("plan");
+        let plan = WritePlan::new(&mut session, &before, &after, &Silent).expect("plan");
         assert_eq!(plan.bytes(), 64);
         let sent = Transfer::write(&mut session, &plan, &Silent).expect("write");
         assert_eq!(sent, 64);
@@ -387,7 +471,7 @@ mod tests {
 
     #[test]
     fn an_older_backup_is_completed_from_what_the_radio_holds() {
-        let session = StubSession {
+        let mut session = StubSession {
             erases: Some(Region::fixed("head", 0, 64)),
             ..StubSession::default()
         };
@@ -395,7 +479,7 @@ mod tests {
         before.allocate(0, 64, 7);
         let mut backup = Image::new();
         backup.put(0, &[9; 16]);
-        let plan = WritePlan::new(&session, &before, &backup).expect("plan");
+        let plan = WritePlan::new(&mut session, &before, &backup, &Silent).expect("plan");
         let sent: Vec<u8> = plan.units[0]
             .blocks
             .iter()

@@ -113,6 +113,22 @@ impl Image {
             .map(|(addr, data)| (*addr, data.as_slice()))
     }
 
+    /// Copies what this holds of the stretch at `addr` over `target`.
+    pub fn copy_onto(&self, addr: u32, target: &mut [u8]) {
+        let end = u64::from(addr) + target.len() as u64;
+        for (start, data) in self.segments() {
+            let from = u64::from(start.max(addr));
+            let to = (u64::from(start) + data.len() as u64).min(end);
+            if from >= to {
+                continue;
+            }
+            let len = (to - from) as usize;
+            let source = (from - u64::from(start)) as usize;
+            let into = (from - u64::from(addr)) as usize;
+            target[into..into + len].copy_from_slice(&data[source..source + len]);
+        }
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.segments.values().map(Vec::len).sum()

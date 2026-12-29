@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::codeplug::{ChannelKind, Power};
+use super::codeplug::{ChannelKind, KeyKind, Power};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UsbMatch {
@@ -58,6 +58,9 @@ pub struct RadioLimits {
     pub zone_name_len: u32,
     pub scan_list_name_len: u32,
     pub radio_id_name_len: u32,
+    pub keys: u32,
+    pub key_name_len: u32,
+    pub key_kinds: Vec<KeyKind>,
     pub rx_ranges: Vec<FrequencyRange>,
     pub tx_ranges: Vec<FrequencyRange>,
     pub powers: Vec<Power>,
