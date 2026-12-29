@@ -51,7 +51,8 @@ fn stored_signal_finders_keep_wiring_and_audio_preferences() {
         assert_eq!(node.position, sdrmm_wire::Position { x: 532.0, y: 128.5 });
         assert_eq!(
             node.body,
-            sdrmm_wire::NodeBody::SpectrumMonitor(sdrmm_wire::SpectrumMonitorNode::default())
+            sdrmm_wire::NodeBody::SpectrumMonitor(sdrmm_wire::SpectrumMonitorNode::default()),
+            "the finder's own dwell is not the monitor's"
         );
         let encoded = serde_json::to_value(&migrated).unwrap();
         assert_eq!(encoded["graph"]["edges"], value["graph"]["edges"]);

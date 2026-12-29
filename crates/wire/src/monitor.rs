@@ -1,7 +1,26 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{EventAudio, IdentSignal};
+use crate::{
+    EventAudio, IdentSignal,
+    decode::EventKind,
+    labelled,
+    limits::Bounds,
+    present::{
+        EventPayload, Field, Presentation, Unit, count, face_fields, fields, number, text_of,
+    },
+};
+
+pub const SWEEP_DWELL_MS: Bounds<u32> = Bounds::new(200, 60_000);
+/// The most bins one sweep event carries.
+/// How far over the noise floor one bin stands to count as a signal by itself. Noise alone
+/// peaks some 18 dB over the floor among the bins of a wide transform.
+pub const SWEEP_SIGNAL_MARGIN_DB: f32 = 24.0;
+pub const MAX_SWEEP_POINTS: usize = 1_024;
+/// The most bins a swept band is cut into, whatever its width.
+pub const MAX_BAND_BINS: u32 = 65_536;
+const MIN_SWEEP_STEP_HZ: f64 = 1_000.0;
+const MHZ: f64 = 1e6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SpectrumMonitorNode {
@@ -18,10 +37,21 @@ pub struct SpectrumMonitorNode {
     pub start_hz: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_hz: Option<f64>,
+    /// How long a window with a signal is held while the band is stepped.
+    #[serde(default = "default_dwell_ms")]
+    #[schema(minimum = 200, maximum = 60000)]
+    pub dwell_ms: u32,
+    /// Lets a radio that sweeps in firmware measure the band before it is stepped.
+    #[serde(default = "enabled")]
+    pub hardware_sweep: bool,
 }
 
 const fn default_min_confidence() -> f32 {
     0.7
+}
+
+const fn default_dwell_ms() -> u32 {
+    1_000
 }
 
 const fn enabled() -> bool {
@@ -37,6 +67,8 @@ impl Default for SpectrumMonitorNode {
             report_unidentified: true,
             start_hz: None,
             stop_hz: None,
+            dwell_ms: default_dwell_ms(),
+            hardware_sweep: true,
         }
     }
 }
@@ -45,6 +77,7 @@ impl SpectrumMonitorNode {
     pub fn valid(&self) -> bool {
         let finite = |edge: Option<f64>| edge.is_none_or(|hz| hz.is_finite() && hz >= 0.0);
         (0.0..=1.0).contains(&self.min_confidence)
+            && SWEEP_DWELL_MS.contains(self.dwell_ms)
             && finite(self.start_hz)
             && finite(self.stop_hz)
             && self
@@ -59,12 +92,185 @@ impl SpectrumMonitorNode {
             && self.stop_hz.is_none_or(|stop| frequency_hz <= stop)
     }
 
+    /// The band it is set to cover, when both edges are set.
+    #[must_use]
+    pub fn band(&self) -> Option<(f64, f64)> {
+        self.start_hz.zip(self.stop_hz)
+    }
+
     #[must_use]
     pub fn decodes(&self, kind: &str) -> bool {
         !self
             .disabled_protocols
             .iter()
             .any(|disabled| disabled == kind)
+    }
+}
+
+/// The bin width a band `span_hz` wide is swept in: the finest of 1, 2 and 5 times a power of
+/// ten that keeps the band within [`MAX_BAND_BINS`].
+#[must_use]
+pub fn sweep_step_hz(span_hz: f64) -> f64 {
+    let least = (span_hz / f64::from(MAX_BAND_BINS)).max(MIN_SWEEP_STEP_HZ);
+    let decade = 10f64.powf(least.log10().floor());
+    [1.0, 2.0, 5.0]
+        .into_iter()
+        .map(|times| times * decade)
+        .find(|step| *step >= least)
+        .unwrap_or(10.0 * decade)
+}
+
+/// Peak power across one stretch of a swept band. A firmware sweep and a stepped one send the
+/// same payload.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct BandSweep {
+    /// Counts the passes over the band. A new number says the pass before is over.
+    pub round: u64,
+    pub start_hz: f64,
+    pub stop_hz: f64,
+    /// Lower edge of the first bin. Bins sit on a grid of `step_hz` counted from 0 Hz.
+    pub first_hz: f64,
+    pub step_hz: f64,
+    /// Peak of each bin in dBFS.
+    pub db: Vec<f32>,
+    /// The noise floor the peaks stand on, in dBFS.
+    #[serde(default)]
+    pub floor_db: f32,
+    #[serde(default)]
+    pub firmware: bool,
+    /// The radio could not be moved, so only the window it stands on is covered.
+    #[serde(default)]
+    pub standing: bool,
+}
+
+impl BandSweep {
+    /// Upper edge of the last bin.
+    #[must_use]
+    pub fn last_hz(&self) -> f64 {
+        self.first_hz + self.step_hz * self.db.len() as f64
+    }
+
+    #[must_use]
+    pub fn holds(&self, hz: f64) -> bool {
+        (self.first_hz..self.last_hz()).contains(&hz)
+    }
+
+    /// Whether a bin at `db` stands over the noise as a signal.
+    #[must_use]
+    pub fn busy(&self, db: f32) -> bool {
+        db >= self.floor_db + SWEEP_SIGNAL_MARGIN_DB
+    }
+
+    #[must_use]
+    pub fn peak_db(&self) -> Option<f32> {
+        self.db
+            .iter()
+            .copied()
+            .filter(|db| db.is_finite())
+            .reduce(f32::max)
+    }
+
+    #[must_use]
+    pub const fn how(&self) -> SweepHow {
+        if self.firmware {
+            SweepHow::Firmware
+        } else if self.standing {
+            SweepHow::Standing
+        } else {
+            SweepHow::Stepping
+        }
+    }
+}
+
+impl EventPayload for BandSweep {
+    fn present(&self, _kind: &EventKind) -> Presentation {
+        Presentation {
+            fields: fields(&[
+                ("round", "Round", count(u32::try_from(self.round).ok())),
+                ("from", "From", number(Some(self.first_hz), Unit::Hz, 0)),
+                ("to", "To", number(Some(self.last_hz()), Unit::Hz, 0)),
+                ("peak", "Peak", number(self.peak_db(), Unit::Dbfs, 1)),
+            ]),
+            ..Presentation::of(format!(
+                "round {} · {:.3} to {:.3} MHz",
+                self.round,
+                self.first_hz / MHZ,
+                self.last_hz() / MHZ
+            ))
+        }
+    }
+
+    fn merge(&mut self, newer: &Self) {
+        self.clone_from(newer);
+    }
+}
+
+/// How a Spectrum monitor covers its band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SweepHow {
+    #[default]
+    Standing,
+    Stepping,
+    Firmware,
+}
+
+labelled! {
+    SweepHow {
+        Standing => "standing": "Covers the window the Device stands on",
+        Stepping => "stepping": "Moves the Device across the band",
+        Firmware => "firmware": "The radio sweeps the band itself",
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SpectrumMonitorStatus {
+    pub node: String,
+    pub how: SweepHow,
+    pub round: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_hz: Option<f64>,
+    /// Middle of the stretch measured last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_hz: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readouts: Vec<Field>,
+}
+
+impl SpectrumMonitorStatus {
+    #[must_use]
+    pub fn of(node: &str, sweep: &BandSweep) -> Self {
+        Self {
+            node: node.to_owned(),
+            how: sweep.how(),
+            round: sweep.round,
+            start_hz: Some(sweep.start_hz),
+            stop_hz: Some(sweep.stop_hz),
+            at_hz: Some(f64::midpoint(sweep.first_hz, sweep.last_hz())),
+            readouts: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_readouts(mut self) -> Self {
+        use crate::SettingChoice;
+        let swept = self.at_hz.is_some();
+        self.readouts = face_fields(&[
+            (
+                "round",
+                "Round",
+                count(u32::try_from(self.round).ok().filter(|_| swept)),
+            ),
+            ("at", "At", number(self.at_hz, Unit::Hz, 0)),
+            (
+                "how",
+                "Sweep",
+                swept.then(|| text_of(self.how.choice_label())).flatten(),
+            ),
+        ]);
+        self
     }
 }
 
@@ -169,6 +375,69 @@ mod tests {
         assert_eq!(settings.min_confidence, 0.7);
         assert!(settings.disabled_protocols.is_empty());
         assert!(settings.report_unidentified);
+    }
+
+    #[test]
+    fn old_settings_receive_the_sweep_defaults() {
+        let settings: SpectrumMonitorNode = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.dwell_ms, 1_000);
+        assert!(settings.hardware_sweep);
+        assert_eq!(settings.band(), None);
+    }
+
+    #[test]
+    fn a_dwell_out_of_bounds_is_refused() {
+        let dwell = |dwell_ms| SpectrumMonitorNode {
+            dwell_ms,
+            ..Default::default()
+        };
+        assert!(dwell(200).valid() && dwell(60_000).valid());
+        assert!(!dwell(199).valid() && !dwell(60_001).valid());
+    }
+
+    #[test]
+    fn a_band_is_cut_into_round_bins_within_the_limit() {
+        assert_eq!(sweep_step_hz(2_000_000.0), 1_000.0);
+        assert_eq!(sweep_step_hz(65_536_000.0), 1_000.0);
+        assert_eq!(sweep_step_hz(100_000_000.0), 2_000.0);
+        assert_eq!(sweep_step_hz(1_676_000_000.0), 50_000.0);
+        assert_eq!(sweep_step_hz(6_000_000_000.0), 100_000.0);
+        for span_hz in [1.0, 3.3e6, 4.4e8, 7.25e9] {
+            let step = sweep_step_hz(span_hz);
+            assert!(span_hz / step <= f64::from(MAX_BAND_BINS), "{span_hz}");
+        }
+    }
+
+    #[test]
+    fn a_sweep_tells_its_stretch_and_how_it_was_taken() {
+        let sweep = BandSweep {
+            round: 3,
+            start_hz: 88e6,
+            stop_hz: 108e6,
+            first_hz: 88e6,
+            step_hz: 1_000.0,
+            db: vec![-90.0, -42.5, f32::NEG_INFINITY],
+            floor_db: -90.0,
+            ..BandSweep::default()
+        };
+        assert!(sweep.busy(-66.0) && !sweep.busy(-66.5));
+        assert_eq!(sweep.last_hz(), 88_003_000.0);
+        assert!(sweep.holds(88_002_999.0) && !sweep.holds(88_003_000.0));
+        assert_eq!(sweep.peak_db(), Some(-42.5));
+        assert_eq!(sweep.how(), SweepHow::Stepping);
+        let status = SpectrumMonitorStatus::of("monitor", &sweep).with_readouts();
+        assert_eq!(status.at_hz, Some(88_001_500.0));
+        assert_eq!(
+            sweep.present(&EventKind::SWEEP).summary,
+            "round 3 · 88.000 to 88.003 MHz"
+        );
+    }
+
+    #[test]
+    fn a_monitor_face_keeps_its_readouts_before_the_first_sweep() {
+        let status = SpectrumMonitorStatus::default().with_readouts();
+        let keys: Vec<&str> = status.readouts.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["round", "at", "how"]);
     }
 
     #[test]

@@ -866,6 +866,7 @@ fn a_rotator_closes_a_loop_only_through_an_event_filter() {
     assert_eq!(
         kinds_on_a_cycle(&all),
         vec![
+            "atlas",
             "event_filter",
             "rotator",
             "aim",
@@ -2173,6 +2174,7 @@ fn a_spectrum_monitor_carries_the_kinds_of_the_protocols_it_decodes() {
         kinds(crate::SpectrumMonitorNode::default()),
         Some(only(&[
             EventKind::TRANSMISSION,
+            EventKind::SWEEP,
             test_kinds::TEXT,
             EventKind::DV,
         ]))
@@ -2182,7 +2184,11 @@ fn a_spectrum_monitor_carries_the_kinds_of_the_protocols_it_decodes() {
             disabled_protocols: vec!["probe_dv".to_owned()],
             ..crate::SpectrumMonitorNode::default()
         }),
-        Some(only(&[EventKind::TRANSMISSION, test_kinds::TEXT,]))
+        Some(only(&[
+            EventKind::TRANSMISSION,
+            EventKind::SWEEP,
+            test_kinds::TEXT,
+        ]))
     );
 }
 

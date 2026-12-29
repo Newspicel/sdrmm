@@ -1,16 +1,97 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::{Duration, Instant},
 };
 
 use sdrmm_engine::{Engine, monitor::MonitorHandle};
 use sdrmm_wire::{
-    DecodedRecord, DecoderEvent, DeviceSetStatus, EVENTS_PORT, EventOrigin, IQ_PORT, Keeps,
-    NodeBody, ProblemSource, ServerEvent, SpectrumMonitorNode, StateScope, Transmission,
+    BandSweep, DecodedRecord, DecoderEvent, DeviceSetStatus, EVENTS_PORT, EventOrigin, IQ_PORT,
+    Keeps, NodeBody, ProblemSource, ServerEvent, SpectrumMonitorNode, SpectrumMonitorStatus,
+    StateScope, Transmission,
 };
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::{calls::Calls, problems::ProblemBoard, resolved::Resolved};
+
+/// How often at most a sweeping monitor tells where it is.
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+
+struct Shown {
+    status: SpectrumMonitorStatus,
+    told: Instant,
+}
+
+/// Where every running monitor is in its sweep.
+#[derive(Default)]
+pub(crate) struct MonitorBoard {
+    shown: Mutex<HashMap<String, Shown>>,
+}
+
+fn update(status: SpectrumMonitorStatus) -> ServerEvent {
+    ServerEvent::SpectrumMonitorUpdate {
+        status: Box::new(status),
+    }
+}
+
+impl MonitorBoard {
+    fn shown(&self) -> MutexGuard<'_, HashMap<String, Shown>> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<ServerEvent> {
+        self.shown()
+            .values()
+            .map(|shown| update(shown.status.clone()))
+            .collect()
+    }
+
+    /// Takes a stretch `node` swept. Its status, when the one told last is old enough or of
+    /// another round.
+    fn swept(&self, node: &str, sweep: &BandSweep, now: Instant) -> Option<ServerEvent> {
+        let status = SpectrumMonitorStatus::of(node, sweep).with_readouts();
+        let mut shown = self.shown();
+        let due = shown.get(node).is_none_or(|last| {
+            last.status.round != status.round || now.duration_since(last.told) >= STATUS_EVERY
+        });
+        let told = match shown.get(node) {
+            Some(last) if !due => last.told,
+            _ => now,
+        };
+        shown.insert(
+            node.to_owned(),
+            Shown {
+                status: status.clone(),
+                told,
+            },
+        );
+        due.then(|| update(status))
+    }
+
+    /// Keeps a status for every monitor the patch draws and for no other. One that does not
+    /// run is told empty, so its face keeps its shape and shows none of a sweep that is over.
+    fn keep(&self, drawn: &[&str], runs: impl Fn(&str) -> bool, now: Instant) -> Vec<ServerEvent> {
+        let mut shown = self.shown();
+        shown.retain(|node, _| drawn.contains(&node.as_str()));
+        let mut told = Vec::new();
+        for &node in drawn {
+            let stale = shown
+                .get(node)
+                .is_none_or(|last| last.status.at_hz.is_some() && !runs(node));
+            if !stale {
+                continue;
+            }
+            let status = SpectrumMonitorStatus {
+                node: node.to_owned(),
+                ..SpectrumMonitorStatus::default()
+            }
+            .with_readouts();
+            told.push(update(status.clone()));
+            shown.insert(node.to_owned(), Shown { status, told: now });
+        }
+        told
+    }
+}
 
 #[derive(Clone, PartialEq)]
 struct Binding {
@@ -30,6 +111,14 @@ pub(crate) struct Watch {
     pub(crate) resolved: watch::Receiver<Arc<Resolved>>,
     pub(crate) problems: Arc<ProblemBoard>,
     pub(crate) calls: Arc<Calls>,
+    pub(crate) board: Arc<MonitorBoard>,
+}
+
+/// What a monitor's outputs need besides the engine.
+#[derive(Clone)]
+struct Outlets {
+    calls: Arc<Calls>,
+    board: Arc<MonitorBoard>,
 }
 
 pub(crate) async fn run(mut watch: Watch) {
@@ -44,9 +133,13 @@ pub(crate) async fn run(mut watch: Watch) {
             return;
         };
         let resolved = watch.resolved.borrow_and_update().clone();
-        let (problems, calls) = (watch.problems.clone(), watch.calls.clone());
+        let problems = watch.problems.clone();
+        let outlets = Outlets {
+            calls: watch.calls.clone(),
+            board: watch.board.clone(),
+        };
         let reconciled = tokio::task::spawn_blocking(move || {
-            reconcile(&engine, &resolved, &calls, &problems, &mut active);
+            reconcile(&engine, &resolved, &outlets, &problems, &mut active);
             active
         })
         .await;
@@ -118,19 +211,32 @@ fn desired(engine: &Engine, resolved: &Resolved) -> Vec<Binding> {
 fn reconcile(
     engine: &Arc<Engine>,
     resolved: &Resolved,
-    calls: &Arc<Calls>,
+    outlets: &Outlets,
     problems: &ProblemBoard,
     active: &mut HashMap<String, Active>,
 ) {
     let desired = desired(engine, resolved);
     active.retain(|_, running| running.handle.is_active() && desired.contains(&running.binding));
+    let drawn: Vec<&str> = resolved
+        .graph
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.body, NodeBody::SpectrumMonitor(_)))
+        .map(|node| node.id.as_str())
+        .collect();
+    let idle = outlets
+        .board
+        .keep(&drawn, |node| active.contains_key(node), Instant::now());
+    for status in idle {
+        engine.emit_event(status);
+    }
     problems.pass(engine, ProblemSource::Monitor, |refusals| {
         for binding in desired {
             if active.contains_key(&binding.node) {
                 continue;
             }
             let node = binding.node.clone();
-            if let Some(handle) = refusals.outcome([&node], start(engine, calls, &binding)) {
+            if let Some(handle) = refusals.outcome([&node], start(engine, outlets, &binding)) {
                 active.insert(node, Active { binding, handle });
             }
         }
@@ -139,11 +245,11 @@ fn reconcile(
 
 fn start(
     engine: &Arc<Engine>,
-    calls: &Arc<Calls>,
+    outlets: &Outlets,
     binding: &Binding,
 ) -> Result<MonitorHandle, sdrmm_engine::EngineError> {
     let weak = Arc::downgrade(engine);
-    let calls = calls.clone();
+    let Outlets { calls, board } = outlets.clone();
     let origin = binding.node.clone();
     let device_set = binding.device_set;
     engine.monitor(
@@ -154,6 +260,11 @@ fn start(
             let Some(engine) = weak.upgrade() else {
                 return;
             };
+            if let Some(sweep) = output.event.read::<BandSweep>()
+                && let Some(told) = board.swept(&origin, &sweep, Instant::now())
+            {
+                engine.emit_event(told);
+            }
             let transmission = output.event.read::<Transmission>();
             if !output.audio.is_empty()
                 && let Some(mut transmission) = transmission.clone()
@@ -203,7 +314,7 @@ mod tests {
         store: Store,
         hub: ResolvedHub,
         problems: ProblemBoard,
-        calls: Arc<Calls>,
+        outlets: Outlets,
         set: u32,
     }
 
@@ -220,7 +331,10 @@ mod tests {
                 store: Store::open(None).expect("store"),
                 hub: ResolvedHub::default(),
                 problems: ProblemBoard::default(),
-                calls: Arc::new(Calls::default()),
+                outlets: Outlets {
+                    calls: Arc::new(Calls::default()),
+                    board: Arc::default(),
+                },
                 set,
             }
         }
@@ -242,7 +356,7 @@ mod tests {
             reconcile(
                 &self.engine,
                 &self.hub.current(),
-                &self.calls,
+                &self.outlets,
                 &self.problems,
                 active,
             );
@@ -338,6 +452,95 @@ mod tests {
         bench.activate(&wired);
         bench.reconcile(&mut active);
         assert!(active["monitor"].binding.settings.keep_clips);
+    }
+
+    fn stretch(round: u64) -> BandSweep {
+        BandSweep {
+            round,
+            start_hz: 100e6,
+            stop_hz: 101e6,
+            first_hz: 100.2e6,
+            step_hz: 1_000.0,
+            db: vec![-90.0; 200],
+            floor_db: -90.0,
+            firmware: false,
+            standing: false,
+        }
+    }
+
+    fn told(event: Option<ServerEvent>) -> Option<SpectrumMonitorStatus> {
+        match event? {
+            ServerEvent::SpectrumMonitorUpdate { status } => Some(*status),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_sweeping_monitor_tells_where_it_is_at_a_pace_and_at_once_on_a_new_round() {
+        let board = MonitorBoard::default();
+        let start = Instant::now();
+        let first = told(board.swept("monitor", &stretch(1), start)).expect("the first is told");
+        assert_eq!((first.round, first.at_hz), (1, Some(100.3e6)));
+        assert_eq!(first.how, sdrmm_wire::SweepHow::Stepping);
+        assert_eq!(first.readouts.len(), 3);
+        let soon = start + STATUS_EVERY / 2;
+        assert!(board.swept("monitor", &stretch(1), soon).is_none());
+        assert!(board.swept("monitor", &stretch(2), soon).is_some());
+        assert!(
+            board
+                .swept("monitor", &stretch(2), soon + STATUS_EVERY)
+                .is_some()
+        );
+        assert_eq!(board.snapshot().len(), 1);
+    }
+
+    #[test]
+    fn a_monitor_that_does_not_run_is_told_empty_and_one_off_the_patch_is_forgotten() {
+        let board = MonitorBoard::default();
+        let now = Instant::now();
+        let first = board.keep(&["monitor", "other"], |_| true, now);
+        assert_eq!(first.len(), 2, "a monitor yet to sweep shows empty");
+        board.swept("monitor", &stretch(1), now);
+        board.swept("other", &stretch(1), now);
+        assert!(board.keep(&["monitor", "other"], |_| true, now).is_empty());
+
+        let stopped = board.keep(&["monitor", "other"], |node| node == "other", now);
+        assert_eq!(stopped.len(), 1);
+        let status = told(stopped.into_iter().next()).expect("a status");
+        assert_eq!((status.node.as_str(), status.at_hz), ("monitor", None));
+        assert_eq!(status.readouts.len(), 3, "an empty face keeps its shape");
+        assert!(
+            board
+                .keep(&["monitor", "other"], |node| node == "other", now)
+                .is_empty()
+        );
+
+        assert!(board.keep(&["other"], |_| true, now).is_empty());
+        assert_eq!(board.snapshot().len(), 1);
+    }
+
+    #[test]
+    fn a_running_monitor_shows_its_sweep() {
+        let bench = Bench::new();
+        bench.activate(&watching("iq"));
+        let mut active = HashMap::new();
+        bench.reconcile(&mut active);
+        let swept = || {
+            bench
+                .outlets
+                .board
+                .shown()
+                .get("monitor")
+                .is_some_and(|shown| shown.status.at_hz.is_some())
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !swept() {
+            assert!(Instant::now() < deadline, "no sweep was told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        bench.activate(&WorkspaceSnapshot::empty());
+        bench.reconcile(&mut active);
+        assert!(bench.outlets.board.snapshot().is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::runtime::SpectrumSnapshot;
 /// retune leaves up to `in_flight` samples from the old tuning in the radio's buffers. Frame
 /// timestamps count samples, so a frame is clean once all of its samples come after those.
 #[derive(Debug)]
-pub(super) struct Settle {
+pub(crate) struct Settle {
     in_flight: u64,
     center_hz: Option<f64>,
     clean_from: u64,
@@ -16,7 +16,7 @@ pub(super) struct Settle {
 }
 
 impl Settle {
-    pub(super) const fn new(in_flight: u64) -> Self {
+    pub(crate) const fn new(in_flight: u64) -> Self {
         Self {
             in_flight,
             center_hz: None,
@@ -27,16 +27,16 @@ impl Settle {
         }
     }
 
-    pub(super) const fn set_in_flight(&mut self, in_flight: u64) {
+    pub(crate) const fn set_in_flight(&mut self, in_flight: u64) {
         self.in_flight = in_flight;
     }
 
     /// The radio was asked to move: frames still stamped where it was no longer count.
-    pub(super) const fn moved(&mut self) {
+    pub(crate) const fn moved(&mut self) {
         self.moving = true;
     }
 
-    pub(super) fn clean(&mut self, frame: &SpectrumSnapshot) -> bool {
+    pub(crate) fn clean(&mut self, frame: &SpectrumSnapshot) -> bool {
         let at = frame.timestamp;
         let same = self.center_hz == Some(frame.center_hz);
         match self.last {

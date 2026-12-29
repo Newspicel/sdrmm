@@ -90,6 +90,10 @@ pub(crate) fn act(
             state.sky_maps.act(state, node, action)?;
             Ok(NodeActed::Done)
         }
+        NodeAction::Atlas(action) => {
+            state.atlas.act(state, node, action)?;
+            Ok(NodeActed::Done)
+        }
     }
 }
 

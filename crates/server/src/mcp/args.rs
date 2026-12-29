@@ -199,7 +199,8 @@ pub(super) struct TuneArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct ControlArgs {
     pub node: String,
-    /// scan, hunt, playback, `network_export`, retype, processor, spectrometer or `sky_map`.
+    /// scan, hunt, playback, `network_export`, retype, processor, spectrometer, `sky_map` or
+    /// atlas.
     pub action: String,
     /// The action's argument: "start", "stop", "skip" or {"jump":{"hz":...}} for scan; "start",
     /// "stop", "sweep" or "mark" for hunt; "start" or "stop" for `network_export`;

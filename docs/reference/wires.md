@@ -44,6 +44,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `dsc` | DSC | Vessels | log, station, geo |
 | `dtmf` | DTMF | DTMF | log |
 | `dv` | Digital voice | Radios | log, station, geo, voice, text |
+| `emitter` | Emitter | Emitters | log |
 | `eot` | End-of-Train | Trains | log, station |
 | `ermes` | ERMES | Pagers | log, station |
 | `fisb` | FIS-B | Reports | log, text |
@@ -99,6 +100,7 @@ Every port has a type and a contract. A wire joins an output to an input of the 
 | `sky` | Sky reading | Readings | log |
 | `sstv` | SSTV | Pictures | log, picture |
 | `stanag` | STANAG | STANAG | log |
+| `sweep` | Band sweep | Sweeps |  |
 | `tetrapol` | Tetrapol | Radios | log, station |
 | `tone` | Tone | Tones | log |
 | `transmission` | Transmission | Transmissions | log, duration, clip |
@@ -198,6 +200,15 @@ Catches and decodes everything in view
 |---|---|---|---|---|
 | `iq` | in | IQ | radio, synthetic, derived | one |
 | `events` | out | Events | any kind | many |
+
+### Atlas
+
+Remembers every signal and reports what changes
+
+| Port | Way | Type | Carries | Wires |
+|---|---|---|---|---|
+| `events` | in | Events | Band sweep, Transmission | many. What a Spectrum monitor finds and sweeps |
+| `events` | out | Events | Emitter | many. New, gone, back and changed signals |
 
 ### Trunk system
 
@@ -399,7 +410,7 @@ Every decoded message in a table
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 81 kinds | many, keeps history, records, clips |
+| `events` | in | Events | 82 kinds | many, keeps history, records, clips |
 
 ### Event output
 
@@ -407,7 +418,7 @@ Sends events out, saves call audio
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 81 kinds | many |
+| `events` | in | Events | 82 kinds | many |
 
 ### Video
 
@@ -461,7 +472,7 @@ Saves logged rows as CSV, JSON or ADIF
 
 | Port | Way | Type | Carries | Wires |
 |---|---|---|---|---|
-| `events` | in | Events | 81 kinds | many, keeps history |
+| `events` | in | Events | 82 kinds | many, keeps history |
 
 ### Rotator
 

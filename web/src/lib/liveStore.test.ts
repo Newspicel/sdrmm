@@ -30,6 +30,7 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
   aim: (node) => status("AimUpdate", node),
   audioFile: (node) => status("AudioFileUpdate", node),
   arrays: (node) => event("ArrayUpdate", { status: arrayStatus(node) }),
+  atlas: (node) => status("AtlasUpdate", node),
   channelStatus: (node) => event("ChannelStatus", { node, status: { readouts: [] } }),
   fusion: (node) => event("DfFusionUpdate", { node, state: { samples: 1 } }),
   hunt: (node) => event("HuntUpdate", { device_set: 1, status: { settings: { node } } }),
@@ -60,6 +61,7 @@ const SEEDS: Readonly<Record<string, (node: string) => ServerEvent>> = {
   skyMap: (node) => status("SkyMapUpdate", node),
   skyScan: (node) => status("SkyScanUpdate", node),
   spectrometer: (node) => status("SpectrometerUpdate", node),
+  spectrumMonitor: (node) => status("SpectrumMonitorUpdate", node),
   starTracker: (node) => status("StarTrackerUpdate", node),
   survey: (node) =>
     event("SurveyUpdate", { node, update: { cells: 0, recording: true, dropped: 0 } }),

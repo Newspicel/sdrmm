@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     aim::AimNode,
+    atlas::AtlasNode,
     audio_file::AudioFileNode,
     channel::{ChannelDescriptor, DecoderFamily, SettingField},
     control::ControlVerb,
@@ -482,6 +483,13 @@ nodes! {
                 iq_in(),
                 events_out(Accept::Any),
             ]),
+            (Atlas(AtlasNode), "atlas", Tool, "Atlas",
+                "Remembers every signal and reports what changes", Role::Plain,
+                Face::sized(720, 440).min(420, 280), [
+                events_in(kinds!(TRANSMISSION, SWEEP))
+                    .noted("What a Spectrum monitor finds and sweeps"),
+                events_out(kinds!(EMITTER)).noted("New, gone, back and changed signals"),
+            ]),
             (Trunk(TrunkNode) | "dmr_trunk", "trunk", Tool, "Trunk system",
                 "Follows calls across a trunked radio system", Role::Plain,
                 Face::sized(480, 360).min(380, 240), [
@@ -672,6 +680,7 @@ impl NodeKind {
             Self::StarTracker => crate::star_tracker::StarTrackerParams::form(),
             Self::Spectrometer => crate::spectrometer::SpectrometerParams::form(),
             Self::SkyMap => crate::sky_map::SkyMapParams::form(),
+            Self::Atlas => crate::atlas::AtlasParams::form(),
             Self::Transcriber => crate::speech::TranscriberParams::form(),
             Self::TransmitArray => crate::transmit_array::TransmitArrayParams::form(),
             _ => Vec::new(),
@@ -868,7 +877,7 @@ fn monitor_kinds(
         .iter()
         .filter(|descriptor| descriptor.identifiable && monitor.decodes(&descriptor.type_id))
         .flat_map(|descriptor| descriptor.emits.iter().cloned())
-        .chain([EventKind::TRANSMISSION])
+        .chain([EventKind::TRANSMISSION, EventKind::SWEEP])
         .collect()
 }
 

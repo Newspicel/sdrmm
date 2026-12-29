@@ -75,6 +75,7 @@ const FACES: Partial<Record<NodeKind, Face>> = {
   decoder_log: lazyFace(() => import("./DecoderLogFace"), "DecoderLogFace"),
   trunk: lazyFace(() => import("./TrunkFace"), "TrunkFace"),
   spectrum_monitor: lazyFace(() => import("./SpectrumMonitorFace"), "SpectrumMonitorFace"),
+  atlas: lazyFace(() => import("./AtlasFace"), "AtlasFace"),
   event_filter: lazyFace(() => import("./EventFilterFace"), "EventFilterFace"),
   video: lazyFace(() => import("./VideoFace"), "VideoFace"),
   recorder: lazyFace(() => import("./RecorderFaces"), "RecorderFace"),

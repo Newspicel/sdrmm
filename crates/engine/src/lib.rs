@@ -668,6 +668,8 @@ struct DeviceSetState {
     pre_roll: Option<TimeMachineState>,
     scanners: HashMap<u32, ScannerState>,
     hunts: HashMap<u32, HuntState>,
+    /// The window each sweeping monitor asks its lane to stand on, by monitor.
+    sweeps: HashMap<u64, monitor::SweepClaim>,
     rate_patches: u32,
     cmd_txs: Vec<mpsc::Sender<DspCommand>>,
     overruns: Vec<Arc<AtomicU64>>,

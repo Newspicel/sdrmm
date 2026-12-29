@@ -216,6 +216,7 @@ fn a_row_from_before_marks_is_marked_at_startup_and_one_with_refused_edges_on_it
                  ALTER TABLE workspace_history DROP COLUMN upgraded;
                  DROP TRIGGER workspace_state_unmark;
                  ALTER TABLE workspace_state DROP COLUMN upgraded;
+                 DROP TABLE atlas_books;
                  DROP TABLE sky_readings;
                  DROP INDEX decoder_log_node;
                  ALTER TABLE decoder_log DROP COLUMN repeats;

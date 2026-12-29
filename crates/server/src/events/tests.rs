@@ -211,6 +211,39 @@ fn a_kind_the_sink_does_not_accept_is_not_stamped_and_counts_as_ignored() {
 }
 
 #[test]
+fn a_sweep_reaches_the_atlas_and_never_the_log_and_the_atlas_tells_the_log() {
+    let graph = PatchGraph {
+        nodes: vec![
+            node(
+                "monitor",
+                NodeBody::default_for(sdrmm_wire::NodeKind::SpectrumMonitor),
+            ),
+            node("atlas", NodeBody::default_for(sdrmm_wire::NodeKind::Atlas)),
+            node(
+                "log",
+                NodeBody::default_for(sdrmm_wire::NodeKind::DecoderLog),
+            ),
+        ],
+        edges: vec![
+            edge("monitor", "atlas"),
+            edge("monitor", "log"),
+            edge("atlas", "log"),
+        ],
+    };
+    let routes = routes(&graph);
+    let sweep = DecoderEvent::of(&sdrmm_wire::BandSweep::default());
+    assert_eq!(
+        routed(&routes, from(Some("monitor"), sweep)),
+        (RouteOutcome::Delivered, vec!["atlas".to_owned()])
+    );
+    let change = DecoderEvent::of(&sdrmm_wire::EmitterChange::default());
+    assert_eq!(
+        routed(&routes, from(Some("atlas"), change)),
+        (RouteOutcome::Delivered, vec!["log".to_owned()])
+    );
+}
+
+#[test]
 fn a_record_no_wire_takes_is_unrouted() {
     let routes = routes(&rtty_graph());
 

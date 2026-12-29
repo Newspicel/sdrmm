@@ -1,17 +1,18 @@
 use std::time::Duration;
 
 use crate::{
-    AppState, decoded::Decoded, decoderlog, event_output, rest::lock_gate, sky_maps, supervise,
-    workspace,
+    AppState, atlas, decoded::Decoded, decoderlog, event_output, rest::lock_gate, sky_maps,
+    supervise, workspace,
 };
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The parts that hold records back and end by themselves once the feed says none follow.
-const FINISHING: [&str; 3] = [
+const FINISHING: [&str; 4] = [
     decoderlog::PART,
     event_output::PART,
     sky_maps::READINGS_PART,
+    atlas::PART,
 ];
 
 /// Lets a server finish before its process ends.
@@ -68,8 +69,12 @@ async fn finish_records(state: &AppState) {
     let _ = state.decoded.send(Decoded::End);
     state.supervisor.finished(&FINISHING).await;
     let kept = state.clone();
-    let flushed = supervise::blocking(move || kept.sky_maps.flush(&kept.store)).await;
+    let flushed = supervise::blocking(move || {
+        kept.sky_maps.flush(&kept.store);
+        kept.atlas.flush(&kept.store);
+    })
+    .await;
     if let Err(panicked) = flushed {
-        tracing::error!(%panicked, "saving sky readings on exit crashed");
+        tracing::error!(%panicked, "saving sky readings and atlases on exit crashed");
     }
 }

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { useSpectrumMonitorStore } from "../../lib/atlas";
 import type { PatchNode } from "../../lib/types";
 import { renderFace } from "../../test/faceHarness";
 import { placed } from "../../test/fixtures";
@@ -9,7 +10,34 @@ function render(data: { start_hz?: number; stop_hz?: number }, inspected = true)
   return renderFace(SpectrumMonitorFace, node, { graph: { nodes: [node], edges: [] }, inspected });
 }
 
+afterEach(() => {
+  useSpectrumMonitorStore.getState().reset();
+});
+
 describe("SpectrumMonitorFace", () => {
+  it("sets how it sweeps in the inspector", () => {
+    const html = render({});
+    expect(html).toContain("Dwell");
+    expect(html).toContain('value="1000"');
+    expect(html).toContain("Firmware");
+  });
+
+  it("shows where its sweep is", () => {
+    useSpectrumMonitorStore.getState().put({
+      node: "monitor",
+      how: "stepping",
+      round: 12,
+      at_hz: 145_500_000,
+      readouts: [
+        { key: "round", label: "Round", value: { type: "text", value: "12" } },
+        { key: "how", label: "Sweep", value: { type: "text", value: "stepping" } },
+      ],
+    });
+    const html = render({}, false);
+    expect(html).toContain("Round");
+    expect(html).toContain("stepping");
+  });
+
   it("shows all until a range is set", () => {
     const html = render({});
     expect(html.match(/placeholder="all"[^>]*value=""/g)).toHaveLength(2);

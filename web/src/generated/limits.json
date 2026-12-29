@@ -115,7 +115,11 @@
     "monitors_per_radio": 128
   },
   "scan": {
-    "targets": 20000
+    "targets": 20000,
+    "sweep_dwell_ms": {
+      "min": 200,
+      "max": 60000
+    }
   },
   "name_len": 64,
   "note_len": 4096,

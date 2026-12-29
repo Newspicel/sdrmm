@@ -7,6 +7,7 @@ import { catalogBody } from "../../test/catalog";
 import { renderFace } from "../../test/faceHarness";
 import { placed } from "../../test/fixtures";
 import { resolvedNodeOf, resolvedPatch, resolvedPort } from "../../test/resolved";
+import { AtlasFace } from "./AtlasFace";
 import { ChannelFace } from "./ChannelFace";
 import { DecoderLogFace } from "./DecoderLogFace";
 import { HuntFace } from "./HuntFace";
@@ -128,6 +129,7 @@ describe("a missing wire is never said in words, nor a fault", () => {
       [SpectrometerFace, placed("spec", catalogBody("spectrometer"))],
       [StarTrackerFace, placed("star", catalogBody("star_tracker"))],
       [SkyMapFace, placed("sky", catalogBody("sky_map"))],
+      [AtlasFace, placed("atlas", catalogBody("atlas"))],
     ];
     for (const [Face, node] of cases) {
       const html = unwired(Face, node);

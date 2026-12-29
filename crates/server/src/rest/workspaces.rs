@@ -101,6 +101,16 @@ pub(super) async fn apply_template(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether the template moves the radio itself: to its channels, or across a swept band.
+fn follows(template: &TemplateInfo) -> bool {
+    let sweeps = |node: &sdrmm_wire::PatchNode| matches!(&node.body, sdrmm_wire::NodeBody::SpectrumMonitor(monitor) if monitor.band().is_some());
+    !template.channels.is_empty()
+        || template
+            .patch
+            .as_ref()
+            .is_some_and(|patch| patch.nodes.iter().any(sweeps))
+}
+
 fn template_settings(
     engine: &sdrmm_engine::Engine,
     template: &TemplateInfo,
@@ -121,7 +131,7 @@ fn template_settings(
     Ok(DeviceSettings {
         center_hz: Some(template.center_hz),
         sample_rate: Some(rate),
-        tuning: (!template.channels.is_empty()).then_some(sdrmm_wire::Tuning::Auto),
+        tuning: follows(template).then_some(sdrmm_wire::Tuning::Auto),
         ..DeviceSettings::default()
     })
 }

@@ -17,5 +17,5 @@ export function templatesHint(
 }
 
 export function templateSize(template: TemplateInfo): string {
-  return `${template.channels.length} ch`;
+  return template.channels.length === 0 ? "band" : `${template.channels.length} ch`;
 }

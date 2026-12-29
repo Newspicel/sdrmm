@@ -1,6 +1,6 @@
 ---
 title: Finding signals
-description: Scanner, Signal identifier, Spectrum monitor, Signal hunt, and Signal survey.
+description: Scanner, Signal identifier, Spectrum monitor, Atlas, Signal hunt, and Signal survey.
 ---
 
 ## Scan
@@ -43,6 +43,37 @@ Wire `Device iq → Spectrum monitor → Decoder log` to detect and decode activ
 - Filter by **Protocols**, **Start**/**Stop** sub-band, **Min** confidence (default 70%), and **Unidentified signals**.
 - Attaches 8 kHz WAV clips (24 h in Decoder log, or permanent via [Record each call](recording.md#record-each-call)).
 - Limits: 32 concurrent signals, 3 decoders per signal, 2 s IQ buffer; no video or images.
+
+### Sweep a wider band
+
+Set **Start** and **Stop** wider than the Device span and the monitor moves the radio across the band, one window at a time. It needs the Device on Auto tuning, and wants the radio to itself: a decoder on the same Device pulls the window back.
+
+- A window that shows a signal is held for **Dwell** (default 1 s) so the signal can be identified. An empty window is left at once.
+- **Firmware** lets a radio that sweeps by itself measure the whole band first; only the busy windows are then visited. Other channels pause meanwhile, and it is blocked during IQ recording or export.
+- With the Device on Manual, or without a band, it reads only the window the Device stands on.
+- **Round**, **At** and **Sweep** show where it is.
+
+## Map a band and watch it
+
+The **Band atlas** template builds this patch. Or wire `Spectrum monitor events → Atlas events` yourself. **Atlas** keeps every signal the monitor finds and draws the band: the band plan, the newest round, the peak of all rounds, how often each part was busy, and each signal at its frequency.
+
+```patch
+[source] Device : Radio
+[tool] Spectrum monitor : Start & Stop
+[tool] Atlas : Watch
+[output] Decoder log
+
+Device --iq--> Spectrum monitor
+Spectrum monitor --events--> Atlas
+Atlas --events--> Decoder log
+```
+
+- **Once** takes one whole round and holds the picture. **Learn** takes every signal as known. **Watch** reports on `events` what is **new**, **gone**, **back** or **changed**.
+- A signal counts once it was found in 2 rounds. It is **gone** after more missed rounds than its own record makes likely: 3 for one that is always there, many more for one that seldom is.
+- **Changed** means another protocol, twice or half the width, or 10 dB more or less for 3 rounds.
+- Click a signal to read it. **Know** accepts a new one, **Forget** drops it.
+- The map moves like the Scope: the wheel or a pinch zooms, a drag pans, a double click shows the whole band. Click a band in the strip to see it closer.
+- Signals are kept per workspace (max 5,000) and exported as **CSV**. The drawn band starts over after a restart.
 
 ## Hunt a transmitter
 

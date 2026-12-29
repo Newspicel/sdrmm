@@ -16,6 +16,7 @@ const OLD_FACES: &[(&str, Face)] = &[
     ("decoder_log", Face::sized(720, 380).min(360, 200)),
     ("dmr_trunk", Face::sized(480, 360).min(380, 240)),
     ("spectrum_monitor", Face::fit(320)),
+    ("atlas", Face::sized(720, 440).min(420, 280)),
     ("video", Face::sized(380, 320).min(240, 200)),
     ("recorder", Face::fit(340)),
     ("audio_recorder", Face::fit(340)),

@@ -56,11 +56,11 @@ pub(super) fn window_at(
 pub(crate) struct Window(Mutex<Option<(f64, f64)>>);
 
 impl Window {
-    pub(super) fn set(&self, low: f64, high: f64) {
+    pub(crate) fn set(&self, low: f64, high: f64) {
         *self.lock() = Some((low, high));
     }
 
-    pub(super) fn clear(&self) {
+    pub(crate) fn clear(&self) {
         *self.lock() = None;
     }
 

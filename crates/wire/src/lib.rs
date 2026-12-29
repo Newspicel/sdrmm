@@ -1,9 +1,19 @@
 pub mod monitor;
-pub use monitor::{EventOrigin, SpectrumMonitorNode, Transmission, TransmissionState};
+pub use atlas::{
+    AtlasAction, AtlasEmitters, AtlasMode, AtlasNode, AtlasPanorama, AtlasParams, AtlasPhase,
+    AtlasStatus, Change, Emitter, EmitterChange, EmitterState, MAX_EMITTERS, MAX_PANORAMA_POINTS,
+    PanoramaQuery,
+};
+pub use monitor::{
+    BandSweep, EventOrigin, MAX_BAND_BINS, MAX_SWEEP_POINTS, SWEEP_DWELL_MS,
+    SWEEP_SIGNAL_MARGIN_DB, SpectrumMonitorNode, SpectrumMonitorStatus, SweepHow, Transmission,
+    TransmissionState, sweep_step_hz,
+};
 pub mod about;
 pub mod account;
 pub mod aim;
 pub mod array;
+pub mod atlas;
 pub mod audio;
 pub mod audio_file;
 pub mod bandplan;

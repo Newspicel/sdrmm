@@ -19,7 +19,7 @@ function template(extra: Partial<TemplateInfo>): TemplateInfo {
 
 describe("templateSize", () => {
   it("counts channels", () => {
-    expect(templateSize(template({}))).toBe("0 ch");
+    expect(templateSize(template({}))).toBe("band");
     expect(
       templateSize(
         template({

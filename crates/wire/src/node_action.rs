@@ -30,6 +30,7 @@ pub enum NodeAction {
     Processor(crate::processor::view::ProcessorAction),
     Spectrometer(crate::spectrometer::SpectrometerAction),
     SkyMap(crate::sky_map::SkyMapAction),
+    Atlas(crate::atlas::AtlasAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]

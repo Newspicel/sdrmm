@@ -270,6 +270,12 @@ pub enum ServerEvent {
     SkyMapUpdate {
         status: Box<crate::sky_map::SkyMapStatus>,
     },
+    AtlasUpdate {
+        status: Box<crate::atlas::AtlasStatus>,
+    },
+    SpectrumMonitorUpdate {
+        status: Box<crate::monitor::SpectrumMonitorStatus>,
+    },
     ScheduleUpdate {
         status: Box<crate::schedule::ScheduleStatus>,
     },

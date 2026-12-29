@@ -23,7 +23,8 @@ const WALKERS: [&str; 10] = [
     ".position_source(",
 ];
 
-const KIND_MATCHES: [&str; 13] = [
+const KIND_MATCHES: [&str; 14] = [
+    "atlas.rs",
     "bearing_fix.rs",
     "calls/bindings.rs",
     "calls/tracker.rs",

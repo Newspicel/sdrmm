@@ -81,7 +81,17 @@
     "kind": "spectrum_monitor",
     "data": {
       "min_confidence": 0.7,
-      "report_unidentified": true
+      "report_unidentified": true,
+      "dwell_ms": 1000,
+      "hardware_sweep": true
+    }
+  },
+  {
+    "kind": "atlas",
+    "data": {
+      "settings": {
+        "mode": "learn"
+      }
     }
   },
   {

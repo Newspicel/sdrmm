@@ -508,6 +508,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE decoder_log ADD COLUMN repeats INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX decoder_log_node ON decoder_log (node, id);
     ",
+    "
+    CREATE TABLE atlas_books (
+        workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        node TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        book TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, node)
+    );
+    ",
 ];
 
 const SERVER_ID_KEY: &str = "server_id";
@@ -1875,11 +1884,14 @@ fn migrate_signal_finders(snapshot: &mut serde_json::Value) {
             continue;
         }
         node["kind"] = serde_json::json!(NodeKind::SpectrumMonitor.as_str());
-        if let Some(data) = node
+        let Some(data) = node
             .get_mut("data")
             .and_then(serde_json::Value::as_object_mut)
-            && let Some(record) = data.remove("record")
-        {
+        else {
+            continue;
+        };
+        data.remove("dwell_ms");
+        if let Some(record) = data.remove("record") {
             data.entry("record_audio").or_insert(record);
         }
     }
@@ -2597,6 +2609,7 @@ pub fn rfc3339_now() -> String {
 
 mod accounts;
 mod arrays;
+mod atlas;
 mod audio_fx_lift;
 mod coherent_break;
 mod cps;

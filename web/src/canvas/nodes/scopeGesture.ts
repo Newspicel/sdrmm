@@ -150,9 +150,23 @@ function useLongPress(): {
   return { arm, cancel };
 }
 
-function usePinchView(
-  display: ScopeDisplay,
+export function wheelOnPlot(event: WheelEvent, plot: HTMLElement, active: boolean): boolean {
+  if (active) {
+    return event.target instanceof Node && plot.contains(event.target);
+  }
+  const rect = plot.getBoundingClientRect();
+  return (
+    event.clientX >= rect.left &&
+    event.clientX < rect.right &&
+    event.clientY >= rect.top &&
+    event.clientY < rect.bottom
+  );
+}
+
+export function usePinchView(
+  display: Pick<ScopeDisplay, "view" | "setView">,
   pointerFraction: (clientX: number) => number,
+  least?: number,
 ): {
   touchDown: (event: ReactPointerEvent<HTMLDivElement>) => boolean;
   touchMove: (event: ReactPointerEvent<HTMLDivElement>) => boolean;
@@ -192,7 +206,7 @@ function usePinchView(
     if (pinch === null || to === null) {
       return false;
     }
-    display.setView(pinchView(pinch.view, pinch.from, to));
+    display.setView(pinchView(pinch.view, pinch.from, to, least));
     return true;
   };
 

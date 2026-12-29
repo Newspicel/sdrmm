@@ -27,6 +27,7 @@ mod aims;
 mod apply;
 mod array;
 mod assets;
+mod atlas;
 mod audio_files;
 mod audio_fx;
 mod auth;
@@ -158,6 +159,8 @@ pub(crate) struct AppState {
     pub(crate) star_trackers: Arc<star_trackers::StarTrackerHub>,
     pub(crate) spectrometers: Arc<spectrometers::SpectrometerHub>,
     pub(crate) sky_maps: Arc<sky_maps::SkyMapHub>,
+    pub(crate) atlas: Arc<atlas::AtlasHub>,
+    pub(crate) monitors: Arc<monitor::MonitorBoard>,
     pub(crate) reference: Arc<reference::Reference>,
     pub(crate) sweeps: Arc<sweeps::SweepGate>,
     pub(crate) cps: Arc<cps::CpsHub>,
@@ -230,6 +233,8 @@ impl AppState {
             star_trackers: Arc::default(),
             spectrometers: Arc::default(),
             sky_maps: Arc::default(),
+            atlas: Arc::default(),
+            monitors: Arc::default(),
             reference: Arc::default(),
             cps: Arc::new(cps::CpsHub::default()),
             sweeps: Arc::default(),
@@ -411,6 +416,7 @@ fn start_runtime(state: &AppState) -> Background {
     spectrometers::follow(state);
     audio_files::follow(state);
     sky_maps::start(state);
+    atlas::start(state);
     df_fusion::start(state);
     fusion_routes::start(state);
     bearing_fix::start(state);
@@ -498,6 +504,7 @@ fn start_background(state: &AppState) -> Background {
             resolved: kept.resolved.subscribe(),
             problems: kept.problems.clone(),
             calls: kept.calls.clone(),
+            board: kept.monitors.clone(),
         })
     });
     let kept = state.clone();

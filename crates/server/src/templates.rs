@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
 use sdrmm_wire::{
-    AUDIO_PORT, ChannelNode, ChannelSettings, DeviceNode, EVENTS_PORT, IQ_PORT, NodeBody,
-    PatchEdge, PatchGraph, PatchNode, PortRef, Position, TemplateInfo, VIDEO_PORT,
+    AUDIO_PORT, AtlasMode, AtlasNode, AtlasParams, ChannelNode, ChannelSettings, DeviceNode,
+    EVENTS_PORT, IQ_PORT, NodeBody, PatchEdge, PatchGraph, PatchNode, PortRef, Position,
+    SpectrumMonitorNode, TemplateInfo, VIDEO_PORT,
 };
 use serde::Deserialize;
 
@@ -68,6 +69,13 @@ struct Channel {
     sinks: Vec<Sink>,
 }
 
+/// A band a Spectrum monitor sweeps into an Atlas, which writes what changes to the log.
+#[derive(Clone, Copy, Deserialize)]
+struct Survey {
+    start_hz: f64,
+    stop_hz: f64,
+}
+
 #[derive(Deserialize)]
 struct Entry {
     id: String,
@@ -76,7 +84,17 @@ struct Entry {
     explainer: String,
     center_hz: f64,
     sample_rate: f64,
+    #[serde(default)]
     channels: Vec<Channel>,
+    #[serde(default)]
+    survey: Option<Survey>,
+}
+
+impl Entry {
+    fn draws(&self, sink: Sink) -> bool {
+        self.channels.iter().any(|c| c.sinks.contains(&sink))
+            || (sink == Sink::Log && self.survey.is_some())
+    }
 }
 
 /// Room for the widest middle face, the 520 wide Scope, plus a gap before the sinks.
@@ -88,16 +106,21 @@ const CHANNEL_Y: f32 = 360.0;
 const ROW: f32 = 640.0;
 /// The tallest sink face, Map or Decoder log, is 380.
 const SINK_ROW: f32 = 420.0;
+const MONITOR: &str = "mon";
+const ATLAS: &str = "atlas";
 
-fn patch(channels: &[Channel]) -> PatchGraph {
-    let node = |id: &str, body: NodeBody, x: f32, y: f32| PatchNode {
+fn node(id: &str, body: NodeBody, x: f32, y: f32) -> PatchNode {
+    PatchNode {
         id: id.to_string(),
         body,
         position: Position { x, y },
         size: None,
         label: None,
-    };
-    let wire = |from: (&str, &str), to: (&str, &str)| PatchEdge {
+    }
+}
+
+fn wire(from: (&str, &str), to: (&str, &str)) -> PatchEdge {
+    PatchEdge {
         from: PortRef {
             node: from.0.to_string(),
             port: from.1.to_string(),
@@ -106,7 +129,38 @@ fn patch(channels: &[Channel]) -> PatchGraph {
             node: to.0.to_string(),
             port: to.1.to_string(),
         },
+    }
+}
+
+/// The monitor and its atlas, in a row of their own at `y`.
+fn survey_row(survey: Survey, y: f32, nodes: &mut Vec<PatchNode>, edges: &mut Vec<PatchEdge>) {
+    let monitor = SpectrumMonitorNode {
+        start_hz: Some(survey.start_hz),
+        stop_hz: Some(survey.stop_hz),
+        ..SpectrumMonitorNode::default()
     };
+    let atlas = AtlasNode {
+        settings: AtlasParams {
+            mode: AtlasMode::Watch,
+        },
+    };
+    nodes.extend([
+        node(MONITOR, NodeBody::SpectrumMonitor(monitor), 0.0, y),
+        node(ATLAS, NodeBody::Atlas(atlas), COLUMN, y),
+    ]);
+    edges.extend([
+        wire(("dev", IQ_PORT), (MONITOR, IQ_PORT)),
+        wire((MONITOR, EVENTS_PORT), (ATLAS, EVENTS_PORT)),
+        wire((ATLAS, EVENTS_PORT), (Sink::Log.node(), EVENTS_PORT)),
+    ]);
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a template has a handful of rows; the row index is exact in f32"
+)]
+fn patch(entry: &Entry) -> PatchGraph {
+    let channels = &entry.channels;
 
     let mut nodes = vec![
         node("dev", NodeBody::Device(DeviceNode::default()), 0.0, 0.0),
@@ -116,10 +170,6 @@ fn patch(channels: &[Channel]) -> PatchGraph {
 
     for (index, channel) in channels.iter().enumerate() {
         let id = format!("ch{index}");
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a template has a handful of channels; the row index is exact in f32"
-        )]
         let y = CHANNEL_Y + index as f32 * ROW;
         nodes.push(node(
             &id,
@@ -137,16 +187,20 @@ fn patch(channels: &[Channel]) -> PatchGraph {
         }
     }
 
-    let used = ORDER
+    let used: Vec<Sink> = ORDER
         .iter()
-        .filter(|sink| channels.iter().any(|c| c.sinks.contains(sink)));
-    for (index, sink) in used.enumerate() {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a template draws at most five sinks; the row index is exact in f32"
-        )]
+        .copied()
+        .filter(|sink| entry.draws(*sink))
+        .collect();
+    for (index, sink) in used.iter().enumerate() {
         let y = SCOPE_Y + index as f32 * SINK_ROW;
         nodes.push(node(sink.node(), sink.body(), COLUMN * 2.0, y));
+    }
+    if let Some(survey) = entry.survey {
+        let below_channels = CHANNEL_Y + channels.len() as f32 * ROW;
+        let below_sinks = SCOPE_Y + used.len() as f32 * SINK_ROW;
+        let y = below_channels.max(below_sinks);
+        survey_row(survey, y, &mut nodes, &mut edges);
     }
     PatchGraph { nodes, edges }
 }
@@ -166,11 +220,19 @@ fn runnable(entry: &Entry) -> bool {
 }
 
 fn info(entry: Entry) -> TemplateInfo {
-    let freqs = entry.channels.iter().map(|c| c.settings.frequency_hz);
+    let edges = entry
+        .survey
+        .into_iter()
+        .flat_map(|survey| [survey.start_hz, survey.stop_hz]);
+    let freqs = entry
+        .channels
+        .iter()
+        .map(|c| c.settings.frequency_hz)
+        .chain(edges);
     let min = freqs.clone().fold(f64::INFINITY, f64::min);
     let max = freqs.fold(f64::NEG_INFINITY, f64::max);
     TemplateInfo {
-        patch: Some(patch(&entry.channels)),
+        patch: Some(patch(&entry)),
         channels: entry.channels.into_iter().map(|c| c.settings).collect(),
         min_freq_hz: min.min(entry.center_hz),
         max_freq_hz: max.max(entry.center_hz),
@@ -410,9 +472,9 @@ mod tests {
     #[test]
     fn a_channel_reaches_every_sink_it_asks_for_and_no_other() {
         for entry in entries() {
-            let patch = patch(&entry.channels);
+            let patch = patch(&entry);
             for sink in ORDER {
-                let wanted = entry.channels.iter().any(|c| c.sinks.contains(sink));
+                let wanted = entry.draws(*sink);
                 let drawn = patch.nodes.iter().any(|node| node.id == sink.node());
                 assert_eq!(drawn, wanted, "{}: {}", entry.id, sink.node());
             }
@@ -505,7 +567,7 @@ mod tests {
     fn no_template_places_a_node_over_another() {
         const GAP: f32 = 40.0;
         for entry in entries() {
-            let patch = patch(&entry.channels);
+            let patch = patch(&entry);
             let rects: Vec<_> = patch.nodes.iter().map(default_rect).collect();
             for (i, a) in rects.iter().enumerate() {
                 for (j, b) in rects.iter().enumerate().skip(i + 1) {

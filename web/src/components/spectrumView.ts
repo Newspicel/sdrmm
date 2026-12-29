@@ -19,10 +19,15 @@ export function isFullView(view: SpectrumView): boolean {
   return view.start <= 0 && view.end >= 1;
 }
 
-export function zoomView(view: SpectrumView, at: number, factor: number): SpectrumView {
+export function zoomView(
+  view: SpectrumView,
+  at: number,
+  factor: number,
+  least = MIN_WIDTH,
+): SpectrumView {
   const width = viewWidth(view);
   const anchor = view.start + clamp01(at) * width;
-  const next = Math.min(1, Math.max(MIN_WIDTH, width / factor));
+  const next = Math.min(1, Math.max(least, width / factor));
   return slide({ start: anchor - clamp01(at) * next, end: anchor - clamp01(at) * next + next });
 }
 
@@ -37,12 +42,13 @@ export function wheelView(
   wheel: WheelDelta & { ctrlKey?: boolean },
   at: number,
   widthPx: number,
+  least = MIN_WIDTH,
 ): SpectrumView {
   if (wheel.ctrlKey === true) {
-    return zoomView(view, at, pinchFactor(wheel.deltaY));
+    return zoomView(view, at, pinchFactor(wheel.deltaY), least);
   }
   if (verticalWheel(wheel)) {
-    return zoomView(view, at, wheel.deltaY < 0 ? WHEEL_ZOOM : 1 / WHEEL_ZOOM);
+    return zoomView(view, at, wheel.deltaY < 0 ? WHEEL_ZOOM : 1 / WHEEL_ZOOM, least);
   }
   return panView(view, wheel.deltaX / Math.max(1, widthPx));
 }
@@ -58,11 +64,16 @@ export interface FingerPair {
 }
 
 /// Zooms by how far two fingers spread and keeps the span under their midpoint there.
-export function pinchView(view: SpectrumView, from: FingerPair, to: FingerPair): SpectrumView {
+export function pinchView(
+  view: SpectrumView,
+  from: FingerPair,
+  to: FingerPair,
+  least = MIN_WIDTH,
+): SpectrumView {
   const spread = Math.abs(from.a - from.b);
   const factor = spread > 0 ? Math.abs(to.a - to.b) / spread : 1;
   const anchor = viewToSpan(view, (from.a + from.b) / 2);
-  const width = Math.min(1, Math.max(MIN_WIDTH, viewWidth(view) / factor));
+  const width = Math.min(1, Math.max(least, viewWidth(view) / factor));
   const start = anchor - ((to.a + to.b) / 2) * width;
   return slide({ start, end: start + width });
 }

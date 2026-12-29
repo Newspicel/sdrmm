@@ -931,6 +931,10 @@ export function skyMapFitsUrl(node: string): string {
   return withToken(`/api/sky-map/${encodeURIComponent(node)}/map.fits`);
 }
 
+export function atlasCsvUrl(node: string): string {
+  return withToken(`/api/atlas/${encodeURIComponent(node)}/emitters.csv`);
+}
+
 export async function nodeAction(node: string, action: NodeAction): Promise<NodeActed> {
   const acted = unwrap(
     await client.POST("/api/workspaces/active/nodes/{node}/actions", {

@@ -148,6 +148,54 @@ export interface paths {
         patch: operations["tune_array"];
         trace?: never;
     };
+    "/api/atlas/{node}/emitters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_emitters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/atlas/{node}/emitters.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["download_emitters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/atlas/{node}/panorama": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_panorama"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audio/outputs": {
         parameters: {
             query?: never;
@@ -2661,6 +2709,90 @@ export interface components {
         };
         /** @enum {string} */
         ArrayTuningMode: "together" | "spread";
+        AtlasAction: "clear" | {
+            /** @description Takes an emitter as known, so it is no longer new. */
+            know: {
+                /** Format: int64 */
+                id: number;
+            };
+        } | {
+            /** @description Drops an emitter. Seen again, it is new again. */
+            forget: {
+                /** Format: int64 */
+                id: number;
+            };
+        };
+        AtlasEmitters: {
+            emitters: components["schemas"]["Emitter"][];
+            /** Format: int64 */
+            revision: number;
+        };
+        /** @enum {string} */
+        AtlasMode: "once" | "learn" | "watch";
+        AtlasNode: {
+            settings?: components["schemas"]["AtlasParams"];
+        };
+        /** @description A stretch of the swept band, reduced to the bins asked for. A bin never swept is empty. */
+        AtlasPanorama: {
+            /** Format: double */
+            first_hz: number;
+            /** @description Peak of every round. */
+            hold: (number | null)[];
+            /** @description Peak of the newest round, in dBFS. */
+            latest: (number | null)[];
+            /** @description Share of rounds that found the bin over the noise. */
+            occupancy: (number | null)[];
+            /** Format: double */
+            step_hz: number;
+        };
+        AtlasParams: {
+            /** @default learn */
+            mode: components["schemas"]["AtlasMode"];
+        };
+        /**
+         * @description What an atlas is doing with what reaches it.
+         * @enum {string}
+         */
+        AtlasPhase: "waiting" | "sweeping" | "learning" | "watching" | "held";
+        AtlasStatus: {
+            /**
+             * Format: int64
+             * @description Events lost on the way in.
+             */
+            dropped?: number;
+            /** Format: int32 */
+            emitters: number;
+            error?: string | null;
+            /** Format: int32 */
+            fresh: number;
+            /** Format: int32 */
+            gone: number;
+            mode: components["schemas"]["AtlasMode"];
+            node: string;
+            phase: components["schemas"]["AtlasPhase"];
+            readouts?: components["schemas"]["Field"][];
+            /**
+             * Format: int64
+             * @description Moves whenever the emitters change.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description Rounds taken in.
+             */
+            round: number;
+            /** Format: double */
+            start_hz?: number | null;
+            /** Format: double */
+            stop_hz?: number | null;
+            /**
+             * Format: int64
+             * @description Moves whenever the panorama changes.
+             */
+            sweeps?: number;
+            /** @description What the node waits for, never a fault: a wire, a setting or data still to come. */
+            waiting?: string | null;
+        };
         Attitude: {
             /** Format: double */
             heading_accuracy_deg?: number | null;
@@ -4194,6 +4326,42 @@ export interface components {
              */
             reference_hz: number;
         };
+        /** @description One signal the atlas keeps: where it sits, what it is and how often it is there. */
+        Emitter: {
+            /** Format: double */
+            bandwidth_hz: number;
+            /** @description A decoder or a frame sync confirmed the protocol. */
+            confirmed?: boolean;
+            first_seen: string;
+            /** Format: double */
+            frequency_hz: number;
+            /** Format: int64 */
+            id: number;
+            known?: boolean;
+            /** @description What it is called: its protocol, else its modulation. */
+            label?: string;
+            last_seen: string;
+            /**
+             * Format: int32
+             * @description Rounds in a row that swept its frequency and did not find it.
+             */
+            missed?: number;
+            modulation: components["schemas"]["Modulation"];
+            /** @description The decoder that read it, else the best protocol match. */
+            protocol?: string | null;
+            /**
+             * Format: int32
+             * @description Rounds that swept its frequency since it was first seen.
+             */
+            rounds_looked: number;
+            /** Format: int32 */
+            rounds_seen: number;
+            /** Format: float */
+            snr_db: number;
+            state: components["schemas"]["EmitterState"];
+        };
+        /** @enum {string} */
+        EmitterState: "seen" | "new" | "known" | "quiet" | "gone";
         /** @description One mode the server can transmit, built in or loaded as a plugin. */
         EncoderDescriptor: {
             /** @description The event kinds it answers with a filled message. Only a message encoder has any. */
@@ -5683,6 +5851,10 @@ export interface components {
             /** @enum {string} */
             action: "sky_map";
             with: components["schemas"]["SkyMapAction"];
+        } | {
+            /** @enum {string} */
+            action: "atlas";
+            with: components["schemas"]["AtlasAction"];
         };
         NodeBody: {
             data: components["schemas"]["DeviceNode"];
@@ -5729,6 +5901,10 @@ export interface components {
             data: components["schemas"]["SpectrumMonitorNode"];
             /** @enum {string} */
             kind: "spectrum_monitor";
+        } | {
+            data: components["schemas"]["AtlasNode"];
+            /** @enum {string} */
+            kind: "atlas";
         } | {
             data: components["schemas"]["TrunkNode"];
             /** @enum {string} */
@@ -5847,7 +6023,7 @@ export interface components {
         /** @enum {string} */
         NodeCategory: "source" | "channel" | "encoder" | "tool" | "output";
         /** @enum {string} */
-        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "audio_file" | "encoder" | "transmit" | "transmit_array" | "transcriber" | "note" | "voice_chat";
+        NodeKind: "device" | "gps" | "array" | "channel" | "scope" | "speaker" | "map" | "signal_map" | "propagation" | "readout" | "decoder_log" | "spectrum_monitor" | "atlas" | "trunk" | "event_filter" | "event_output" | "video" | "recorder" | "audio_recorder" | "network_export" | "stream_out" | "export" | "scanner" | "hunt" | "schedule" | "satellite" | "rotator" | "aim" | "sky_scan" | "star_tracker" | "spectrometer" | "sky_map" | "processor" | "triangulation" | "microphone" | "audio_file" | "encoder" | "transmit" | "transmit_array" | "transcriber" | "note" | "voice_chat";
         NodeProblem: {
             node: string;
             source: components["schemas"]["ProblemSource"];
@@ -7445,6 +7621,18 @@ export interface components {
             type: "SkyMapUpdate";
         } | {
             data: {
+                status: components["schemas"]["AtlasStatus"];
+            };
+            /** @enum {string} */
+            type: "AtlasUpdate";
+        } | {
+            data: {
+                status: components["schemas"]["SpectrumMonitorStatus"];
+            };
+            /** @enum {string} */
+            type: "SpectrumMonitorUpdate";
+        } | {
+            data: {
                 status: components["schemas"]["ScheduleStatus"];
             };
             /** @enum {string} */
@@ -8059,9 +8247,32 @@ export interface components {
         };
         SpectrumMonitorNode: {
             disabled_protocols?: string[];
+            /**
+             * Format: int32
+             * @description How long a window with a signal is held while the band is stepped.
+             */
+            dwell_ms?: number;
+            /** @description Lets a radio that sweeps in firmware measure the band before it is stepped. */
+            hardware_sweep?: boolean;
             /** Format: float */
             min_confidence?: number;
             report_unidentified?: boolean;
+            /** Format: double */
+            start_hz?: number | null;
+            /** Format: double */
+            stop_hz?: number | null;
+        };
+        SpectrumMonitorStatus: {
+            /**
+             * Format: double
+             * @description Middle of the stretch measured last.
+             */
+            at_hz?: number | null;
+            how: components["schemas"]["SweepHow"];
+            node: string;
+            readouts?: components["schemas"]["Field"][];
+            /** Format: int64 */
+            round: number;
             /** Format: double */
             start_hz?: number | null;
             /** Format: double */
@@ -8369,6 +8580,11 @@ export interface components {
             /** Format: double */
             target_hz?: number | null;
         };
+        /**
+         * @description How a Spectrum monitor covers its band.
+         * @enum {string}
+         */
+        SweepHow: "standing" | "stepping" | "firmware";
         /** @enum {string} */
         SweepState: "off" | "idle" | "sweeping" | "no_heading" | "short_span" | "low_contrast" | "poor_fit" | "heading_poor" | "too_fast" | "done";
         SweepStatus: {
@@ -9868,6 +10084,107 @@ export interface operations {
             };
             /** @description Malformed request body */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_emitters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Atlas node id */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every signal the atlas keeps, by frequency */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AtlasEmitters"];
+                };
+            };
+            /** @description No atlas with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_emitters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Atlas node id */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every signal the atlas keeps */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description No atlas with that id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_panorama: {
+        parameters: {
+            query?: {
+                /** @description Bins wanted, at most [`MAX_PANORAMA_POINTS`]. */
+                points?: number;
+                start_hz?: number;
+                stop_hz?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Atlas node id */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The swept band over the stretch asked for */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AtlasPanorama"];
+                };
+            };
+            /** @description No atlas with that id */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

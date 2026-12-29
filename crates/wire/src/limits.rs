@@ -112,6 +112,8 @@ pub struct PatchLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ScanLimits {
     pub targets: usize,
+    /// How long a Spectrum monitor holds a window that shows a signal.
+    pub sweep_dwell_ms: Bounds<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -536,6 +538,7 @@ pub const LIMITS: Limits = Limits {
     },
     scan: ScanLimits {
         targets: crate::scan::MAX_SCAN_TARGETS,
+        sweep_dwell_ms: crate::monitor::SWEEP_DWELL_MS,
     },
     name_len: crate::workspace::MAX_NAME_LEN,
     note_len: crate::note::MAX_NOTE_LEN,

@@ -20,6 +20,7 @@ export const MAX_EDGES = limits.patch.wires;
 export const MAX_STREAMS = limits.patch.streams;
 export const MAX_CHANNELS_PER_RADIO = limits.patch.channels_per_radio;
 export const MAX_SCAN_TARGETS = limits.scan.targets;
+export const SWEEP_DWELL_MS = limits.scan.sweep_dwell_ms;
 export const MAX_NAME_LEN = limits.name_len;
 export const MAX_NOTE_LEN = limits.note_len;
 export const MAX_FILTER_KINDS = limits.filter.kinds;

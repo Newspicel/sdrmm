@@ -13,7 +13,7 @@ use sdrmm_wire::{
 use crate::{
     ChannelMedia, DeviceSetState, Engine, EngineError, FaultGate, Inner, RatePatchGuard,
     RebuildEntry, dc_block, fault_kind, hotplug, ids_of, lock_runtime, nodes_of,
-    planning::{Span, plan_center, validate_streams},
+    planning::{Span, plan_center_over, validate_streams},
     reattach::{OTHER_RATE, Takeover},
     refusal,
     runtime::{CaptureRuntime, DeviceRuntime, SpectrumTap, ring_capacity, spectrum_size},
@@ -945,6 +945,7 @@ impl Engine {
                     arrays_owed: Patched::default(),
                     pre_roll: None,
                     scanners: HashMap::new(),
+                    sweeps: HashMap::new(),
                     hunts: HashMap::new(),
                     rate_patches: 0,
                     cmd_txs,
@@ -1206,12 +1207,9 @@ impl Engine {
         }
         let mut channels = state.channels.clone();
         channels.extend(state.scan_edges());
-        plan_center(
-            &state.capabilities,
-            &state.settings,
-            &channels,
-            arming.or_else(|| state.sent_span(ds)),
-        )
+        let mut also = state.swept_spans();
+        also.extend(arming.or_else(|| state.sent_span(ds)).map(|span| (0, span)));
+        plan_center_over(&state.capabilities, &state.settings, &channels, &also)
     }
 
     pub(crate) fn patch_device_from(

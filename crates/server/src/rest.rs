@@ -40,6 +40,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 mod accounts;
 mod actions;
 mod arrays;
+mod atlas;
 mod audio_recordings;
 mod cps;
 mod decoderlog;
@@ -593,6 +594,7 @@ pub(crate) fn openapi_router() -> OpenApiRouter<AppState> {
         .merge(missions::routes())
         .merge(sky_scan::routes())
         .merge(sky::routes())
+        .merge(atlas::routes())
         .merge(survey::routes())
         .merge(fusion::routes())
         .merge(denoise::routes())

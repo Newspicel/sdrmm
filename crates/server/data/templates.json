@@ -1514,6 +1514,19 @@
     ]
   },
   {
+    "id": "band-atlas",
+    "name": "Band atlas",
+    "description": "Maps 400 to 470 MHz and reports new, gone and changed signals.",
+    "explainer": "The Spectrum monitor sweeps the band and stops on what is busy. The Atlas draws the band, keeps every signal and writes each change to the log. Start and Stop on the monitor set another band.",
+    "center_hz": 435000000.0,
+    "sample_rate": 2400000.0,
+    "channels": [],
+    "survey": {
+      "start_hz": 400000000.0,
+      "stop_hz": 470000000.0
+    }
+  },
+  {
     "id": "signal-id",
     "name": "Signal identifier",
     "description": "Guesses what an unknown signal is.",

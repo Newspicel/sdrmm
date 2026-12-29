@@ -55,7 +55,7 @@ import {
   useScopeFeed,
   type WaterfallBox,
 } from "./scopeFeed";
-import { onPlotSurface, type ScopePreview, useScopeGesture } from "./scopeGesture";
+import { onPlotSurface, type ScopePreview, useScopeGesture, wheelOnPlot } from "./scopeGesture";
 import { bookmarkDraft, channelTypeAt, streamChannels } from "./scopePick";
 import { useScopePicks } from "./scopePicks";
 import type { DensityLayer } from "./scopePlot";
@@ -790,19 +790,6 @@ function MarkerLabel({
     >
       {children}
     </span>
-  );
-}
-
-function wheelOnPlot(event: WheelEvent, plot: HTMLElement, active: boolean): boolean {
-  if (active) {
-    return event.target instanceof Node && plot.contains(event.target);
-  }
-  const rect = plot.getBoundingClientRect();
-  return (
-    event.clientX >= rect.left &&
-    event.clientX < rect.right &&
-    event.clientY >= rect.top &&
-    event.clientY < rect.bottom
   );
 }
 

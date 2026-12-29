@@ -30,9 +30,9 @@ pub(crate) mod sweep;
 mod window;
 
 use close_call::CloseCall;
-use floor::NoiseFloor;
+pub(crate) use floor::NoiseFloor;
 pub(crate) use plan::ScanPlan;
-use settle::Settle;
+pub(crate) use settle::Settle;
 use window::window_at;
 pub(crate) use window::{ScanLane, Window};
 

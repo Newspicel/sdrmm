@@ -52,6 +52,20 @@ describe("zoomView", () => {
   });
 });
 
+describe("a finer floor", () => {
+  it("lets a wide band close in past what a radio's span needs", () => {
+    const least = 1e-4;
+    let view = FULL_VIEW;
+    for (let step = 0; step < 100; step += 1) {
+      view = wheelView(view, { deltaX: 0, deltaY: -1 }, 0.5, 1000, least);
+    }
+    expect(viewWidth(view)).toBeCloseTo(least);
+    expect(
+      viewWidth(pinchView(FULL_VIEW, { a: 0.5, b: 0.5001 }, { a: 0, b: 1 }, least)),
+    ).toBeCloseTo(least);
+  });
+});
+
 describe("panView", () => {
   it("moves by the pointer's distance, whatever the zoom", () => {
     const view = zoomView(FULL_VIEW, 0.5, 4);

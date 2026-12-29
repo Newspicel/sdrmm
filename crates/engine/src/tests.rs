@@ -38,6 +38,7 @@ mod recording;
 mod reopen;
 mod replug;
 mod scanning;
+mod sweeping;
 mod time_machine;
 
 fn hold_tuning(engine: &Engine, ds: u32) {

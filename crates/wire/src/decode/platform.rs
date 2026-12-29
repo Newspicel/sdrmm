@@ -5,8 +5,9 @@ use super::{
     IdentReport, KindSpec, RadioContact, Symbol,
 };
 use crate::{
+    atlas::EmitterChange,
     fusion::{BearingFix, DfBearing, DfEstimate, NavGuide},
-    monitor::Transmission,
+    monitor::{BandSweep, Transmission},
     patch::Hue,
     radar::{RadarSites, RadarTrackEvent},
     rest::VoiceCall,
@@ -30,6 +31,8 @@ impl EventKind {
     pub const IDENT: Self = Self::named("ident");
     pub const SKY: Self = Self::named("sky");
     pub const CONTACT: Self = Self::named("contact");
+    pub const SWEEP: Self = Self::named("sweep");
+    pub const EMITTER: Self = Self::named("emitter");
 }
 
 macro_rules! contract {
@@ -53,6 +56,8 @@ contract! {
     IdentReport => IDENT,
     SkyReading => SKY,
     RadioContact => CONTACT,
+    BandSweep => SWEEP,
+    EmitterChange => EMITTER,
 }
 
 /// The kinds the platform itself raises or that several decoders share as a contract.
@@ -117,6 +122,10 @@ pub fn platform_kinds() -> Vec<KindSpec> {
             .build(),
         KindSpec::of::<RadioContact>("Contact", "Contacts", Hue::Green)
             .caps(&[Log, Station])
+            .build(),
+        KindSpec::of::<BandSweep>("Band sweep", "Sweeps", Hue::Muted).build(),
+        KindSpec::of::<EmitterChange>("Emitter", "Emitters", Hue::Amber)
+            .caps(&[Log])
             .build(),
     ]
 }

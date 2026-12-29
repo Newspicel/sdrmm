@@ -271,6 +271,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -326,6 +327,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -663,6 +665,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -718,6 +721,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -784,6 +788,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -855,7 +860,7 @@
             "records",
             "clips"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, Emitter, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -916,6 +921,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -971,6 +977,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -991,9 +998,93 @@
         "kind": "spectrum_monitor",
         "data": {
           "min_confidence": 0.7,
-          "report_unidentified": true
+          "report_unidentified": true,
+          "dwell_ms": 1000,
+          "hardware_sweep": true
         }
       }
+    },
+    {
+      "kind": "atlas",
+      "name": "Atlas",
+      "category": "tool",
+      "summary": "Remembers every signal and reports what changes",
+      "role": {
+        "role": "plain"
+      },
+      "face": {
+        "width": 720,
+        "height": 440,
+        "min": {
+          "width": 420,
+          "height": 280
+        },
+        "dial": false
+      },
+      "ports": [
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "in",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "sweep",
+              "transmission"
+            ]
+          },
+          "multi": "many",
+          "takes": "Band sweep, Transmission",
+          "note": "What a Spectrum monitor finds and sweeps"
+        },
+        {
+          "name": "events",
+          "port_type": "events",
+          "direction": "out",
+          "payload": {
+            "type": "events",
+            "kinds": [
+              "emitter"
+            ]
+          },
+          "multi": "many",
+          "note": "New, gone, back and changed signals"
+        }
+      ],
+      "default_body": {
+        "kind": "atlas",
+        "data": {
+          "settings": {
+            "mode": "learn"
+          }
+        }
+      },
+      "settings": [
+        {
+          "key": "mode",
+          "label": "Mode",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "once",
+                "label": "Once",
+                "title": "One round over the band, then hold the picture"
+              },
+              {
+                "value": "learn",
+                "label": "Learn",
+                "title": "Every signal found becomes known"
+              },
+              {
+                "value": "watch",
+                "label": "Watch",
+                "title": "Report new, gone and changed signals"
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "kind": "trunk",
@@ -1108,6 +1199,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -1163,6 +1255,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -1204,6 +1297,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -1259,6 +1353,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -1326,6 +1421,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -1392,7 +1488,7 @@
             ]
           },
           "multi": "many",
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, Emitter, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -1700,6 +1796,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -1769,7 +1866,7 @@
           "keeps": [
             "history"
           ],
-          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
+          "takes": "ACARS, ADS-B, AIS, APRS, NOAA APT, Bearing fix, BLE, Broadcast data, BSS, Call, Contact, CW skimmer, DECT, Bearing, Fix, DSC, DTMF, Digital voice, Emitter, End-of-Train, ERMES, FIS-B, FleetSync, FLEX, FST4, FST4W, FT4, FT8, GK-2A LRIT, GNSS lab, GNSS fix, GOES HRIT, GSM, HFDL, Horus, HRPT, Signal ID, ILS, Inmarsat Aero, Inmarsat STD-C, Iridium, ISM sensor, 2.4 GHz, JS8, JT65, JT9, LoRa, Meteor LRPT, MDC-1200, Morse, MSK144, NAVTEX, Noise figure, PER, POCSAG, PSK, Q65, Radar, Radio clock, Radiosonde, RDS, Remote ID, RTTY, SAME, 406 MHz beacon, Scrambler, Selcall, SID, Sky reading, SSTV, STANAG, Tetrapol, Tone, Transmission, VDL Mode 2, VOR, WEFAX, Wenet, Wenet pictures, Wi-Fi load, wM-Bus, WSPR"
         }
       ],
       "default_body": {
@@ -2955,6 +3052,7 @@
               "dsc",
               "dtmf",
               "dv",
+              "emitter",
               "eot",
               "ermes",
               "fisb",
@@ -3010,6 +3108,7 @@
               "sky",
               "sstv",
               "stanag",
+              "sweep",
               "tetrapol",
               "tone",
               "transmission",
@@ -4506,6 +4605,19 @@
       "verifies": true
     },
     {
+      "kind": "emitter",
+      "name": "Emitter",
+      "noun": "Emitters",
+      "caps": [
+        "log"
+      ],
+      "hue": "amber",
+      "lifetime": {
+        "type": "instant"
+      },
+      "verifies": true
+    },
+    {
       "kind": "eot",
       "name": "End-of-Train",
       "noun": "Trains",
@@ -5519,6 +5631,17 @@
       "caps": [
         "log"
       ],
+      "hue": "muted",
+      "lifetime": {
+        "type": "instant"
+      },
+      "verifies": true
+    },
+    {
+      "kind": "sweep",
+      "name": "Band sweep",
+      "noun": "Sweeps",
+      "caps": [],
       "hue": "muted",
       "lifetime": {
         "type": "instant"
