@@ -209,12 +209,27 @@ pub(crate) fn voice_burst(
     burst
 }
 
-/// The six bursts of a voice superframe share one link control, embedded in the middle four.
-pub(crate) struct Embedded([bool; Bptc128::CODED_BITS]);
+/// The six bursts of a voice superframe share one link control, embedded in the middle four. The
+/// last names the key of an enciphered call.
+pub(crate) struct Embedded {
+    lc: [bool; Bptc128::CODED_BITS],
+    single: [bool; FRAGMENT_BITS],
+}
 
 impl Embedded {
     pub(crate) fn new(lc: &[bool]) -> Self {
-        Self(Bptc128::encode(&embedded_lc(lc)))
+        Self {
+            lc: Bptc128::encode(&embedded_lc(lc)),
+            single: [false; FRAGMENT_BITS],
+        }
+    }
+
+    pub(crate) fn naming_key(self, algorithm: u8, key_id: u8) -> Self {
+        let info = u16::from(key_id) << 3 | u16::from(algorithm & 0b111);
+        Self {
+            single: single_burst(info),
+            ..self
+        }
     }
 
     /// What burst `index` of the superframe carries where the first has its sync.
@@ -224,11 +239,20 @@ impl Embedded {
             1 => LCSS_FIRST,
             2 | 3 => LCSS_CONTINUATION,
             4 => LCSS_LAST,
-            _ => return Some((0, vec![false; FRAGMENT_BITS])),
+            _ => return Some((0, self.single.to_vec())),
         };
         let at = (index - 1) * FRAGMENT_BITS;
-        Some((lcss as u8, self.0[at..at + FRAGMENT_BITS].to_vec()))
+        Some((lcss as u8, self.lc[at..at + FRAGMENT_BITS].to_vec()))
     }
+}
+
+/// 11 bits as a Hamming (16,11) word sent twice, the copies interleaved half a word apart.
+fn single_burst(info: u16) -> [bool; FRAGMENT_BITS] {
+    const WORD: usize = FRAGMENT_BITS / 2;
+    let mut word = [false; WORD];
+    word[..11].copy_from_slice(&bits(u64::from(info), 11));
+    ParityCode::HAMMING_16_11.encode(&mut word);
+    std::array::from_fn(|i| word[(i / 2 + i % 2 * WORD / 2) % WORD])
 }
 
 fn embedded_lc(lc: &[bool]) -> [bool; Bptc128::DATA_BITS] {
@@ -375,6 +399,16 @@ pub(crate) fn cach(slot: u8, lcss: u8, fragment: &[bool]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As an `AnyTone` D890UV sends it under ARC4 key 137.
+    #[test]
+    fn the_last_burst_names_the_key_as_a_real_radio_does() {
+        let named = Embedded::new(&Call::default().link_control()).naming_key(1, 137);
+        assert_eq!(
+            named.signalling(5),
+            Some((0, bits(0b1000_0100_1101_0010_0100_1000_1110_0001, 32)))
+        );
+    }
 
     #[test]
     fn the_idle_burst_is_the_known_one_around_its_slot_type() {

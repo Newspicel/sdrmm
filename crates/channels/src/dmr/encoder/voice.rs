@@ -94,6 +94,12 @@ impl DmrEncoderSettings {
                 .ok_or("an alias holds 31 characters, 13 outside ASCII")?;
             embedded.extend(blocks.iter().map(|lc| Embedded::new(lc)));
         }
+        if let Secret::Keyed(key_id, key) = &secret {
+            embedded = embedded
+                .into_iter()
+                .map(|lc| lc.naming_key(key.algorithm(), *key_id))
+                .collect();
+        }
         Ok(Talk {
             call,
             lc,
@@ -313,4 +319,42 @@ fn form() -> Vec<SettingField> {
     ]);
     form.extend(Secrecy::form());
     form
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dmr::encoder::secret::DmrPrivacy;
+
+    #[test]
+    fn every_superframe_of_a_keyed_call_names_its_key() {
+        let mut settings = DmrEncoderSettings {
+            station: Station {
+                my_id: 7001,
+                ..Station::default()
+            },
+            alias: "Test".to_owned(),
+            ..DmrEncoderSettings::default()
+        };
+        let unnamed = Some((0, vec![false; 32]));
+        let last = |settings: &DmrEncoderSettings| -> Vec<_> {
+            let talk = settings.talk().expect("talks");
+            talk.embedded.iter().map(|lc| lc.signalling(5)).collect()
+        };
+        assert!(last(&settings).iter().all(|burst| *burst == unnamed));
+
+        settings.secrecy = Secrecy {
+            privacy: DmrPrivacy::Enhanced,
+            key_id: 137,
+            key: "3c9107e25a".to_owned(),
+            ..Secrecy::default()
+        };
+        let named = last(&settings);
+        assert!(named.len() > 1);
+        assert!(
+            named
+                .iter()
+                .all(|burst| *burst != unnamed && *burst == named[0])
+        );
+    }
 }
