@@ -1080,7 +1080,7 @@ impl Decoder {
         let services = field_msb(lc, 16, 8) as u8;
         let hytera_basic = !self.xpt && services == SERVICE_PRIVACY;
         match (fid, flco) {
-            (0 | 0x06, 0 | 3) | (0x10, 0) => voice_user(&mut frame, lc),
+            (0 | 0x06 | 0x10, 0 | 3) => voice_user(&mut frame, lc),
             (KENWOOD, 0 | 3) if lc[17] => voice_user(&mut frame, lc),
             (HYTERA, 0 | 3) if hytera_basic => voice_user(&mut frame, lc),
             (0, 4..=7) => {

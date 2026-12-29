@@ -224,9 +224,17 @@ fn private_and_all_calls_carry_their_address() {
         (DmrCallType::Private, false, 505),
         (DmrCallType::All, true, MAX_ADDRESS),
     ] {
-        let heard = said(&DmrEncoderSettings { call, ..simplex() }, Vec::new());
-        assert_eq!(heard.frames[0].group_call, Some(group));
-        assert_eq!(heard.frames[0].destination, Some(to));
+        for secrecy in [Secrecy::default(), enhanced(ARC4)] {
+            let settings = DmrEncoderSettings {
+                call,
+                secrecy,
+                ..simplex()
+            };
+            let heard = said(&settings, Vec::new());
+            assert_eq!(heard.frames[0].group_call, Some(group));
+            assert_eq!(heard.frames[0].destination, Some(to));
+            assert_eq!(heard.frames[0].source, Some(ME));
+        }
     }
 }
 
