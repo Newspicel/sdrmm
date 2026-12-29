@@ -26,7 +26,11 @@ impl DcBlocker {
             self.x1 = 0.0;
             self.y1 = 0.0;
         }
-        let (strides, tail) = samples.as_chunks_mut::<STRIDE>();
+        #[cfg(target_arch = "aarch64")]
+        let rest = self.process_neon(samples);
+        #[cfg(not(target_arch = "aarch64"))]
+        let rest = samples;
+        let (strides, tail) = rest.as_chunks_mut::<STRIDE>();
         for stride in strides {
             self.stride(stride);
         }
@@ -37,6 +41,87 @@ impl DcBlocker {
             *s = y;
         }
         self.y1 = flush_denormal(self.y1);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn process_neon<'a>(&mut self, samples: &'a mut [f32]) -> &'a mut [f32] {
+        use std::arch::aarch64::{
+            vdupq_n_f32, vextq_f32, vfmaq_laneq_f32, vfmaq_n_f32, vgetq_lane_f32, vld1q_f32,
+            vst1q_f32, vsubq_f32,
+        };
+        const A1: f32 = DcBlocker::POLE;
+        const A2: f32 = A1 * A1;
+        const A3: f32 = A2 * A1;
+        const A4: f32 = A2 * A2;
+        const A5: f32 = A4 * A1;
+        const A6: f32 = A4 * A2;
+        const A7: f32 = A4 * A3;
+        const A8: f32 = A4 * A4;
+        const A9: f32 = A8 * A1;
+        const A10: f32 = A8 * A2;
+        const A11: f32 = A8 * A3;
+        const A12: f32 = A8 * A4;
+        const A13: f32 = A12 * A1;
+        const A14: f32 = A12 * A2;
+        const A15: f32 = A12 * A3;
+        const A16: f32 = A8 * A8;
+        const W0: [f32; 4] = [A1, A2, A3, A4];
+        const W4: [f32; 4] = [A5, A6, A7, A8];
+        const W8: [f32; 4] = [A9, A10, A11, A12];
+        const W12: [f32; 4] = [A13, A14, A15, A16];
+
+        let (blocks, rest) = samples.as_chunks_mut::<16>();
+        if blocks.is_empty() {
+            return rest;
+        }
+        unsafe {
+            let zero = vdupq_n_f32(0.0);
+            let w0 = vld1q_f32(W0.as_ptr());
+            let w4 = vld1q_f32(W4.as_ptr());
+            let w8 = vld1q_f32(W8.as_ptr());
+            let w12 = vld1q_f32(W12.as_ptr());
+            let mut x_prev = vdupq_n_f32(self.x1);
+            let mut y_prev = self.y1;
+            for block in blocks {
+                let p = block.as_mut_ptr();
+                let x0 = vld1q_f32(p);
+                let x1 = vld1q_f32(p.add(4));
+                let x2 = vld1q_f32(p.add(8));
+                let x3 = vld1q_f32(p.add(12));
+
+                let d0 = vsubq_f32(x0, vextq_f32::<3>(x_prev, x0));
+                let d1 = vsubq_f32(x1, vextq_f32::<3>(x0, x1));
+                let d2 = vsubq_f32(x2, vextq_f32::<3>(x1, x2));
+                let d3 = vsubq_f32(x3, vextq_f32::<3>(x2, x3));
+                x_prev = x3;
+
+                let t0 = vfmaq_n_f32(d0, vextq_f32::<3>(zero, d0), A1);
+                let t1 = vfmaq_n_f32(d1, vextq_f32::<3>(zero, d1), A1);
+                let t2 = vfmaq_n_f32(d2, vextq_f32::<3>(zero, d2), A1);
+                let t3 = vfmaq_n_f32(d3, vextq_f32::<3>(zero, d3), A1);
+
+                let p0 = vfmaq_n_f32(t0, vextq_f32::<2>(zero, t0), A2);
+                let mut p1 = vfmaq_n_f32(t1, vextq_f32::<2>(zero, t1), A2);
+                let mut p2 = vfmaq_n_f32(t2, vextq_f32::<2>(zero, t2), A2);
+                let mut p3 = vfmaq_n_f32(t3, vextq_f32::<2>(zero, t3), A2);
+
+                p1 = vfmaq_laneq_f32::<3>(p1, w0, p0);
+                p3 = vfmaq_laneq_f32::<3>(p3, w0, p2);
+                p2 = vfmaq_laneq_f32::<3>(p2, w0, p1);
+                p3 = vfmaq_laneq_f32::<3>(p3, w4, p1);
+
+                let y_cur = y_prev;
+                y_prev = y_cur.mul_add(A16, vgetq_lane_f32::<3>(p3));
+
+                vst1q_f32(p, vfmaq_n_f32(p0, w0, y_cur));
+                vst1q_f32(p.add(4), vfmaq_n_f32(p1, w4, y_cur));
+                vst1q_f32(p.add(8), vfmaq_n_f32(p2, w8, y_cur));
+                vst1q_f32(p.add(12), vfmaq_n_f32(p3, w12, y_cur));
+            }
+            self.x1 = vgetq_lane_f32::<3>(x_prev);
+            self.y1 = y_prev;
+        }
+        rest
     }
 
     fn stride(&mut self, stride: &mut [f32; STRIDE]) {

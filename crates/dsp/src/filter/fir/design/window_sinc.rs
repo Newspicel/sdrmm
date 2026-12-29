@@ -54,11 +54,14 @@ pub(super) fn windowed_sinc(taps: usize, cutoff: f64, window: impl Fn(usize) -> 
     assert!(taps >= MIN_TAPS, "need at least 3 taps");
     assert!(cutoff > 0.0 && cutoff < 0.5, "cutoff must be in (0, 0.5)");
     let center = (taps - 1) as f64 / 2.0;
-    unity_dc_gain(
-        (0..taps)
-            .map(|k| 2.0 * cutoff * sinc(2.0 * cutoff * (k as f64 - center)) * window(k))
-            .collect(),
-    )
+    let half = taps.div_ceil(2);
+    let mut h = vec![0.0f64; taps];
+    for k in 0..half {
+        let value = 2.0 * cutoff * sinc(2.0 * cutoff * (k as f64 - center)) * window(k);
+        h[k] = value;
+        h[taps - 1 - k] = value;
+    }
+    unity_dc_gain(h)
 }
 
 fn blackman(k: usize, n: usize) -> f64 {

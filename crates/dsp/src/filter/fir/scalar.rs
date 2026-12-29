@@ -105,6 +105,28 @@ mod fallback {
             })
         }
 
+        #[expect(clippy::too_many_arguments, reason = "strided SIMD batch dot")]
+        pub(crate) unsafe fn plane_dot_strided(
+            self,
+            mut re_base: *const f32,
+            mut im_base: *const f32,
+            stride: usize,
+            taps: &[f32],
+            outputs: usize,
+            mut out_base: *mut Complex<f32>,
+            out_stride: usize,
+        ) {
+            unsafe {
+                for _ in 0..outputs {
+                    let value = plane_tail(Complex::new(0.0, 0.0), re_base, im_base, taps, 0);
+                    out_base.write(value);
+                    re_base = re_base.add(stride);
+                    im_base = im_base.add(stride);
+                    out_base = out_base.add(out_stride);
+                }
+            }
+        }
+
         pub(crate) fn plane_interpolated(
             self,
             re: &[f32],

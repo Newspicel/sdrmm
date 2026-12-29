@@ -169,7 +169,7 @@ fn add_partner_group<const K: usize>(
     offset: usize,
     blocks: usize,
 ) -> f32 {
-    use std::arch::aarch64::{vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld2q_f32};
+    use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld2q_f32};
     let left = lanes[i][offset..offset + 4 * blocks].as_ptr().cast::<f32>();
     let rights: [*const f32; K] = std::array::from_fn(|k| {
         lanes[first + k][offset..offset + 4 * blocks]
@@ -177,24 +177,46 @@ fn add_partner_group<const K: usize>(
             .cast()
     });
     unsafe {
-        let mut diag = vdupq_n_f32(0.0);
-        let mut re = [vdupq_n_f32(0.0); K];
-        let mut im = [vdupq_n_f32(0.0); K];
-        for block in 0..blocks {
-            let at = 8 * block;
+        let mut diag0 = vdupq_n_f32(0.0);
+        let mut diag1 = vdupq_n_f32(0.0);
+        let mut re0 = [vdupq_n_f32(0.0); K];
+        let mut im0 = [vdupq_n_f32(0.0); K];
+        let mut re1 = [vdupq_n_f32(0.0); K];
+        let mut im1 = [vdupq_n_f32(0.0); K];
+        let pairs = blocks / 2;
+        for pair in 0..pairs {
+            let at0 = 16 * pair;
+            let at1 = at0 + 8;
+            let a0 = vld2q_f32(left.add(at0));
+            let a1 = vld2q_f32(left.add(at1));
+            diag0 = vfmaq_f32(vfmaq_f32(diag0, a0.0, a0.0), a0.1, a0.1);
+            diag1 = vfmaq_f32(vfmaq_f32(diag1, a1.0, a1.0), a1.1, a1.1);
+            for k in 0..K {
+                let b0 = vld2q_f32(rights[k].add(at0));
+                let b1 = vld2q_f32(rights[k].add(at1));
+                re0[k] = vfmaq_f32(vfmaq_f32(re0[k], a0.0, b0.0), a0.1, b0.1);
+                im0[k] = vfmsq_f32(vfmaq_f32(im0[k], a0.1, b0.0), a0.0, b0.1);
+                re1[k] = vfmaq_f32(vfmaq_f32(re1[k], a1.0, b1.0), a1.1, b1.1);
+                im1[k] = vfmsq_f32(vfmaq_f32(im1[k], a1.1, b1.0), a1.0, b1.1);
+            }
+        }
+        if blocks & 1 != 0 {
+            let at = 16 * pairs;
             let a = vld2q_f32(left.add(at));
-            diag = vfmaq_f32(vfmaq_f32(diag, a.0, a.0), a.1, a.1);
+            diag0 = vfmaq_f32(vfmaq_f32(diag0, a.0, a.0), a.1, a.1);
             for k in 0..K {
                 let b = vld2q_f32(rights[k].add(at));
-                re[k] = vfmaq_f32(vfmaq_f32(re[k], a.0, b.0), a.1, b.1);
-                im[k] = vfmsq_f32(vfmaq_f32(im[k], a.1, b.0), a.0, b.1);
+                re0[k] = vfmaq_f32(vfmaq_f32(re0[k], a.0, b.0), a.1, b.1);
+                im0[k] = vfmsq_f32(vfmaq_f32(im0[k], a.1, b.0), a.0, b.1);
             }
         }
         for k in 0..K {
-            row[first + k] +=
-                Complex::new(f64::from(vaddvq_f32(re[k])), f64::from(vaddvq_f32(im[k])));
+            row[first + k] += Complex::new(
+                f64::from(vaddvq_f32(vaddq_f32(re0[k], re1[k]))),
+                f64::from(vaddvq_f32(vaddq_f32(im0[k], im1[k]))),
+            );
         }
-        vaddvq_f32(diag)
+        vaddvq_f32(vaddq_f32(diag0, diag1))
     }
 }
 

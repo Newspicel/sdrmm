@@ -4,6 +4,8 @@ mod spectral;
 
 use num_complex::Complex;
 
+#[cfg(target_arch = "aarch64")]
+use kernel::fir_rotate_neon;
 use kernel::{fir_any, fir_fixed, rotate, rotate_fixed};
 use planes::{LANE_GROUP, Planes, twiddle_table};
 use spectral::Spectral;
@@ -34,7 +36,7 @@ impl Rotation {
     /// FFT wins everywhere else, by about 2x on a full 64 bin bank.
     fn for_shape(bins: usize, wanted: &[i32]) -> Self {
         let padded = wanted.len().next_multiple_of(LANE_GROUP);
-        let unrolled = matches!((bins, padded), (12 | 10, 12) | (8, 8));
+        let unrolled = matches!((bins, padded), (12 | 10, 4 | 8 | 12) | (8, 4 | 8));
         if unrolled || wanted.len() * 4 < bins {
             Self::Table(twiddle_table(bins, wanted))
         } else {
@@ -123,8 +125,113 @@ impl Channelizer {
             lane.clear();
         }
         let base = self.history.re.len();
-        self.history.re.extend(input.iter().map(|sample| sample.re));
-        self.history.im.extend(input.iter().map(|sample| sample.im));
+        self.history.push_complex(input);
+        let emitted = if self.until_output <= input.len() {
+            1 + (input.len() - self.until_output) / self.decimation
+        } else {
+            0
+        };
+        if emitted > 0 {
+            let outputs = out.len().min(self.outputs);
+            for lane in out.iter_mut().take(outputs) {
+                lane.reserve(emitted);
+            }
+            #[cfg(target_arch = "aarch64")]
+            if let Rotation::Table(tables) = &self.rotation {
+                let handled = match (self.bins, self.padded) {
+                    (12, 12) => {
+                        emit_fused_neon::<12, 12>(
+                            &self.reversed,
+                            &self.history,
+                            tables,
+                            base,
+                            self.until_output,
+                            self.decimation,
+                            self.span,
+                            self.position,
+                            emitted,
+                            outputs,
+                            out,
+                        );
+                        true
+                    }
+                    (12, 8) => {
+                        emit_fused_neon::<12, 8>(
+                            &self.reversed,
+                            &self.history,
+                            tables,
+                            base,
+                            self.until_output,
+                            self.decimation,
+                            self.span,
+                            self.position,
+                            emitted,
+                            outputs,
+                            out,
+                        );
+                        true
+                    }
+                    (12, 4) => {
+                        emit_fused_neon::<12, 4>(
+                            &self.reversed,
+                            &self.history,
+                            tables,
+                            base,
+                            self.until_output,
+                            self.decimation,
+                            self.span,
+                            self.position,
+                            emitted,
+                            outputs,
+                            out,
+                        );
+                        true
+                    }
+                    (8, 8) => {
+                        emit_fused_neon::<8, 8>(
+                            &self.reversed,
+                            &self.history,
+                            tables,
+                            base,
+                            self.until_output,
+                            self.decimation,
+                            self.span,
+                            self.position,
+                            emitted,
+                            outputs,
+                            out,
+                        );
+                        true
+                    }
+                    (8, 4) => {
+                        emit_fused_neon::<8, 4>(
+                            &self.reversed,
+                            &self.history,
+                            tables,
+                            base,
+                            self.until_output,
+                            self.decimation,
+                            self.span,
+                            self.position,
+                            emitted,
+                            outputs,
+                            out,
+                        );
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    let consumed = self.until_output + (emitted - 1) * self.decimation;
+                    self.until_output = self.decimation - (input.len() - consumed);
+                    self.position += input.len() as u64;
+                    let drop = self.history.re.len() - (self.span - 1);
+                    self.history.re.drain(..drop);
+                    self.history.im.drain(..drop);
+                    return;
+                }
+            }
+        }
         let mut consumed = 0;
         while self.until_output <= input.len() - consumed {
             consumed += self.until_output;
@@ -143,6 +250,7 @@ impl Channelizer {
     fn emit(&mut self, oldest: usize, absolute: u64, out: &mut [Vec<Complex<f32>>]) {
         let window_re = &self.history.re[oldest..oldest + self.span];
         let window_im = &self.history.im[oldest..oldest + self.span];
+        let phase = (absolute % self.bins as u64) as usize;
         match self.bins {
             8 => fir_fixed::<8>(&self.reversed, window_re, window_im, &mut self.partial),
             16 => fir_fixed::<16>(&self.reversed, window_re, window_im, &mut self.partial),
@@ -156,15 +264,19 @@ impl Channelizer {
                 &mut self.partial,
             ),
         }
-        let phase = (absolute % self.bins as u64) as usize;
         match &mut self.rotation {
             Rotation::Spectral(spectral) => spectral.rotate(&self.partial, phase, &mut self.sums),
             Rotation::Table(tables) => {
                 let table = &tables[phase];
                 match (self.bins, self.padded) {
                     (12, 12) => rotate_fixed::<12, 12>(&self.partial, table, &mut self.sums),
+                    (12, 8) => rotate_fixed::<12, 8>(&self.partial, table, &mut self.sums),
+                    (12, 4) => rotate_fixed::<12, 4>(&self.partial, table, &mut self.sums),
                     (8, 8) => rotate_fixed::<8, 8>(&self.partial, table, &mut self.sums),
+                    (8, 4) => rotate_fixed::<8, 4>(&self.partial, table, &mut self.sums),
                     (10, 12) => rotate_fixed::<10, 12>(&self.partial, table, &mut self.sums),
+                    (10, 8) => rotate_fixed::<10, 8>(&self.partial, table, &mut self.sums),
+                    (10, 4) => rotate_fixed::<10, 4>(&self.partial, table, &mut self.sums),
                     (_, padded) => rotate(&self.partial, table, padded, &mut self.sums),
                 }
             }
@@ -176,6 +288,57 @@ impl Channelizer {
             .take(self.outputs)
         {
             sink.push(Complex::new(re, im));
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[expect(clippy::too_many_arguments, reason = "hoisted hot channelizer loop")]
+fn emit_fused_neon<const BINS: usize, const PADDED: usize>(
+    reversed: &[f32],
+    history: &Planes,
+    tables: &[Planes],
+    base: usize,
+    until_output: usize,
+    decimation: usize,
+    span: usize,
+    position: u64,
+    emitted: usize,
+    outputs: usize,
+    out: &mut [Vec<Complex<f32>>],
+) {
+    let mut ptrs = [std::ptr::null_mut::<Complex<f32>>(); PADDED];
+    for (slot, lane) in ptrs.iter_mut().zip(out.iter_mut().take(outputs)) {
+        *slot = lane.as_mut_ptr();
+    }
+    let mut consumed = until_output;
+    let mut phase = ((position + consumed as u64 - 1) % BINS as u64) as usize;
+    let mut sums_re = [0.0f32; PADDED];
+    let mut sums_im = [0.0f32; PADDED];
+    for idx in 0..emitted {
+        let oldest = base + consumed - span;
+        fir_rotate_neon::<BINS, PADDED>(
+            reversed,
+            &history.re[oldest..oldest + span],
+            &history.im[oldest..oldest + span],
+            &tables[phase],
+            &mut sums_re,
+            &mut sums_im,
+        );
+        unsafe {
+            for k in 0..outputs {
+                ptrs[k].add(idx).write(Complex::new(sums_re[k], sums_im[k]));
+            }
+        }
+        consumed += decimation;
+        phase += decimation;
+        if phase >= BINS {
+            phase -= BINS;
+        }
+    }
+    for lane in out.iter_mut().take(outputs) {
+        unsafe {
+            lane.set_len(emitted);
         }
     }
 }

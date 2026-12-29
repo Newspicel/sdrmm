@@ -97,27 +97,59 @@ fn stopband_peak_db(h: &[f32], stop: f64) -> f64 {
     let dc = f64::from(h[center]);
     let odd_count = center.div_ceil(2);
     let mut worst_sq = 0.0f64;
-    for step in 0..=STOPBAND_PROBES {
-        let freq = stop + (0.5 - stop) * step as f64 / STOPBAND_PROBES as f64;
-        let w = std::f64::consts::TAU * freq;
-        let c1 = w.cos();
+    let span = 0.5 - stop;
+    let inv_probes = 1.0 / STOPBAND_PROBES as f64;
+    let mut step = 0usize;
+    while step + 4 <= STOPBAND_PROBES + 1 {
+        let mut c1 = [0.0f64; 4];
+        let mut step_cos = [0.0f64; 4];
+        for lane in 0..4 {
+            let freq = stop + span * (step + lane) as f64 * inv_probes;
+            let c = (std::f64::consts::TAU * freq).cos();
+            c1[lane] = c;
+            step_cos[lane] = 2.0 * (2.0 * c * c - 1.0);
+        }
+        let mut prev = c1;
+        let mut curr = c1;
+        let mut amp = [dc; 4];
+        if odd_count > 0 {
+            let w0 = 2.0 * f64::from(h[center - 1]);
+            for lane in 0..4 {
+                amp[lane] = w0.mul_add(c1[lane], amp[lane]);
+            }
+        }
+        for m in 1..odd_count {
+            let w = 2.0 * f64::from(h[center - (2 * m + 1)]);
+            for lane in 0..4 {
+                let next = step_cos[lane].mul_add(curr[lane], -prev[lane]);
+                prev[lane] = curr[lane];
+                curr[lane] = next;
+                amp[lane] = w.mul_add(next, amp[lane]);
+            }
+        }
+        for a in amp {
+            worst_sq = worst_sq.max(a * a);
+        }
+        step += 4;
+    }
+    while step <= STOPBAND_PROBES {
+        let freq = stop + span * step as f64 * inv_probes;
+        let c1 = (std::f64::consts::TAU * freq).cos();
         let step_cos = 2.0 * (2.0 * c1 * c1 - 1.0);
         let mut prev = c1;
         let mut curr = c1;
         let mut amp = dc;
-        for m in 0..odd_count {
-            let offset = 2 * m + 1;
-            let cos_k = if m == 0 {
-                c1
-            } else {
-                let next = step_cos.mul_add(curr, -prev);
-                prev = curr;
-                curr = next;
-                next
-            };
-            amp += 2.0 * f64::from(h[center - offset]) * cos_k;
+        if odd_count > 0 {
+            amp = (2.0 * f64::from(h[center - 1])).mul_add(c1, amp);
+        }
+        for m in 1..odd_count {
+            let next = step_cos.mul_add(curr, -prev);
+            prev = curr;
+            curr = next;
+            amp = (2.0 * f64::from(h[center - (2 * m + 1)])).mul_add(next, amp);
         }
         worst_sq = worst_sq.max(amp * amp);
+        step += 1;
     }
     worst_sq.power_to_db()
 }

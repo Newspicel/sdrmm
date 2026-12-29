@@ -1,6 +1,6 @@
 use std::arch::aarch64::{
     float32x4_t, float32x4x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmaq_laneq_f32,
-    vfmaq_n_f32, vld1q_f32, vld1q_f32_x4, vrev64q_f32, vst1q_f32_x4,
+    vfmaq_n_f32, vld1q_f32, vld1q_f32_x4, vpaddq_f32, vrev64q_f32, vst1q_f32, vst1q_f32_x4,
 };
 
 use num_complex::Complex;
@@ -51,6 +51,8 @@ impl Isa {
         unsafe { blocks(floats, plan, out, |p, plan| complex_sliding_block(p, plan)) }
     }
 
+    #[cfg(test)]
+    #[inline(always)]
     pub(crate) unsafe fn plane_dot<const N: usize>(
         self,
         re: [*const f32; N],
@@ -60,6 +62,26 @@ impl Isa {
         unsafe { plane_dot(re, im, taps) }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "strided SIMD batch dot")]
+    #[inline(always)]
+    pub(crate) unsafe fn plane_dot_strided(
+        self,
+        re_base: *const f32,
+        im_base: *const f32,
+        stride: usize,
+        taps: &[f32],
+        outputs: usize,
+        out_base: *mut Complex<f32>,
+        out_stride: usize,
+    ) {
+        unsafe {
+            plane_dot_strided(
+                re_base, im_base, stride, taps, outputs, out_base, out_stride,
+            );
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn plane_interpolated(
         self,
         re: &[f32],
@@ -68,7 +90,7 @@ impl Isa {
         slope: &[f32],
         mu: f32,
     ) -> Complex<f32> {
-        unsafe { plane_interpolated(re, im, lower, slope, mu) }
+        plane_interpolated(re, im, lower, slope, mu)
     }
 }
 
@@ -346,19 +368,20 @@ unsafe fn complex_sliding_row(sets: &mut [[Block; 2]; 2], base: *const f32, taps
     }
 }
 
-#[target_feature(enable = "neon")]
+#[cfg(test)]
+#[inline(always)]
 unsafe fn plane_dot<const N: usize>(
     re: [*const f32; N],
     im: [*const f32; N],
     taps: &[f32],
 ) -> [Complex<f32>; N] {
     let (blocks, _) = taps.as_chunks::<8>();
-    let mut sums = [[[vdupq_n_f32(0.0); 2]; 2]; N];
-    for (index, block) in blocks.iter().enumerate() {
-        let (low, high) = unsafe { (vld1q_f32(block.as_ptr()), vld1q_f32(block.as_ptr().add(4))) };
-        let at = 8 * index;
-        for ((sum, re), im) in sums.iter_mut().zip(re).zip(im) {
-            unsafe {
+    unsafe {
+        let mut sums = [[[vdupq_n_f32(0.0); 2]; 2]; N];
+        for (index, block) in blocks.iter().enumerate() {
+            let (low, high) = (vld1q_f32(block.as_ptr()), vld1q_f32(block.as_ptr().add(4)));
+            let at = 8 * index;
+            for ((sum, re), im) in sums.iter_mut().zip(re).zip(im) {
                 let (re, im) = (re.add(at), im.add(at));
                 sum[0] = [
                     vfmaq_f32(sum[0][0], vld1q_f32(re), low),
@@ -370,18 +393,186 @@ unsafe fn plane_dot<const N: usize>(
                 ];
             }
         }
+        std::array::from_fn(|output| {
+            let [low, high] = sums[output];
+            let sum = Complex::new(
+                vaddvq_f32(vaddq_f32(low[0], high[0])),
+                vaddvq_f32(vaddq_f32(low[1], high[1])),
+            );
+            plane_tail(sum, re[output], im[output], taps, 8 * blocks.len())
+        })
     }
-    std::array::from_fn(|output| {
-        let [low, high] = sums[output];
-        let sum = Complex::new(
-            vaddvq_f32(vaddq_f32(low[0], high[0])),
-            vaddvq_f32(vaddq_f32(low[1], high[1])),
-        );
-        unsafe { plane_tail(sum, re[output], im[output], taps, 8 * blocks.len()) }
-    })
 }
 
-#[target_feature(enable = "neon")]
+#[inline(always)]
+unsafe fn plane_dot_strided(
+    mut re_base: *const f32,
+    mut im_base: *const f32,
+    stride: usize,
+    taps: &[f32],
+    mut outputs: usize,
+    mut out_base: *mut Complex<f32>,
+    out_stride: usize,
+) {
+    let (blocks, tail) = taps.as_chunks::<8>();
+    let has_tail = !tail.is_empty();
+    let tail_from = 8 * blocks.len();
+    unsafe {
+        while outputs >= 4 {
+            let r0 = re_base;
+            let r1 = re_base.add(stride);
+            let r2 = re_base.add(2 * stride);
+            let r3 = re_base.add(3 * stride);
+            let i0 = im_base;
+            let i1 = im_base.add(stride);
+            let i2 = im_base.add(2 * stride);
+            let i3 = im_base.add(3 * stride);
+            let mut sr0_lo = vdupq_n_f32(0.0);
+            let mut si0_lo = vdupq_n_f32(0.0);
+            let mut sr0_hi = vdupq_n_f32(0.0);
+            let mut si0_hi = vdupq_n_f32(0.0);
+            let mut sr1_lo = vdupq_n_f32(0.0);
+            let mut si1_lo = vdupq_n_f32(0.0);
+            let mut sr1_hi = vdupq_n_f32(0.0);
+            let mut si1_hi = vdupq_n_f32(0.0);
+            let mut sr2_lo = vdupq_n_f32(0.0);
+            let mut si2_lo = vdupq_n_f32(0.0);
+            let mut sr2_hi = vdupq_n_f32(0.0);
+            let mut si2_hi = vdupq_n_f32(0.0);
+            let mut sr3_lo = vdupq_n_f32(0.0);
+            let mut si3_lo = vdupq_n_f32(0.0);
+            let mut sr3_hi = vdupq_n_f32(0.0);
+            let mut si3_hi = vdupq_n_f32(0.0);
+            let mut at = 0usize;
+            for block in blocks {
+                let low = vld1q_f32(block.as_ptr());
+                let high = vld1q_f32(block.as_ptr().add(4));
+                sr0_lo = vfmaq_f32(sr0_lo, vld1q_f32(r0.add(at)), low);
+                si0_lo = vfmaq_f32(si0_lo, vld1q_f32(i0.add(at)), low);
+                sr0_hi = vfmaq_f32(sr0_hi, vld1q_f32(r0.add(at + 4)), high);
+                si0_hi = vfmaq_f32(si0_hi, vld1q_f32(i0.add(at + 4)), high);
+
+                sr1_lo = vfmaq_f32(sr1_lo, vld1q_f32(r1.add(at)), low);
+                si1_lo = vfmaq_f32(si1_lo, vld1q_f32(i1.add(at)), low);
+                sr1_hi = vfmaq_f32(sr1_hi, vld1q_f32(r1.add(at + 4)), high);
+                si1_hi = vfmaq_f32(si1_hi, vld1q_f32(i1.add(at + 4)), high);
+
+                sr2_lo = vfmaq_f32(sr2_lo, vld1q_f32(r2.add(at)), low);
+                si2_lo = vfmaq_f32(si2_lo, vld1q_f32(i2.add(at)), low);
+                sr2_hi = vfmaq_f32(sr2_hi, vld1q_f32(r2.add(at + 4)), high);
+                si2_hi = vfmaq_f32(si2_hi, vld1q_f32(i2.add(at + 4)), high);
+
+                sr3_lo = vfmaq_f32(sr3_lo, vld1q_f32(r3.add(at)), low);
+                si3_lo = vfmaq_f32(si3_lo, vld1q_f32(i3.add(at)), low);
+                sr3_hi = vfmaq_f32(sr3_hi, vld1q_f32(r3.add(at + 4)), high);
+                si3_hi = vfmaq_f32(si3_hi, vld1q_f32(i3.add(at + 4)), high);
+                at += 8;
+            }
+            let r_vec = vpaddq_f32(
+                vpaddq_f32(vaddq_f32(sr0_lo, sr0_hi), vaddq_f32(sr1_lo, sr1_hi)),
+                vpaddq_f32(vaddq_f32(sr2_lo, sr2_hi), vaddq_f32(sr3_lo, sr3_hi)),
+            );
+            let i_vec = vpaddq_f32(
+                vpaddq_f32(vaddq_f32(si0_lo, si0_hi), vaddq_f32(si1_lo, si1_hi)),
+                vpaddq_f32(vaddq_f32(si2_lo, si2_hi), vaddq_f32(si3_lo, si3_hi)),
+            );
+            let mut re_arr = [0.0f32; 4];
+            let mut im_arr = [0.0f32; 4];
+            vst1q_f32(re_arr.as_mut_ptr(), r_vec);
+            vst1q_f32(im_arr.as_mut_ptr(), i_vec);
+            let mut c0 = Complex::new(re_arr[0], im_arr[0]);
+            let mut c1 = Complex::new(re_arr[1], im_arr[1]);
+            let mut c2 = Complex::new(re_arr[2], im_arr[2]);
+            let mut c3 = Complex::new(re_arr[3], im_arr[3]);
+            if has_tail {
+                c0 = plane_tail(c0, r0, i0, taps, tail_from);
+                c1 = plane_tail(c1, r1, i1, taps, tail_from);
+                c2 = plane_tail(c2, r2, i2, taps, tail_from);
+                c3 = plane_tail(c3, r3, i3, taps, tail_from);
+            }
+            out_base.write(c0);
+            out_base.add(out_stride).write(c1);
+            out_base.add(2 * out_stride).write(c2);
+            out_base.add(3 * out_stride).write(c3);
+            re_base = re_base.add(4 * stride);
+            im_base = im_base.add(4 * stride);
+            out_base = out_base.add(4 * out_stride);
+            outputs -= 4;
+        }
+        if outputs >= 2 {
+            let r0 = re_base;
+            let r1 = re_base.add(stride);
+            let i0 = im_base;
+            let i1 = im_base.add(stride);
+            let mut sr0_lo = vdupq_n_f32(0.0);
+            let mut si0_lo = vdupq_n_f32(0.0);
+            let mut sr0_hi = vdupq_n_f32(0.0);
+            let mut si0_hi = vdupq_n_f32(0.0);
+            let mut sr1_lo = vdupq_n_f32(0.0);
+            let mut si1_lo = vdupq_n_f32(0.0);
+            let mut sr1_hi = vdupq_n_f32(0.0);
+            let mut si1_hi = vdupq_n_f32(0.0);
+            let mut at = 0usize;
+            for block in blocks {
+                let low = vld1q_f32(block.as_ptr());
+                let high = vld1q_f32(block.as_ptr().add(4));
+                sr0_lo = vfmaq_f32(sr0_lo, vld1q_f32(r0.add(at)), low);
+                si0_lo = vfmaq_f32(si0_lo, vld1q_f32(i0.add(at)), low);
+                sr0_hi = vfmaq_f32(sr0_hi, vld1q_f32(r0.add(at + 4)), high);
+                si0_hi = vfmaq_f32(si0_hi, vld1q_f32(i0.add(at + 4)), high);
+
+                sr1_lo = vfmaq_f32(sr1_lo, vld1q_f32(r1.add(at)), low);
+                si1_lo = vfmaq_f32(si1_lo, vld1q_f32(i1.add(at)), low);
+                sr1_hi = vfmaq_f32(sr1_hi, vld1q_f32(r1.add(at + 4)), high);
+                si1_hi = vfmaq_f32(si1_hi, vld1q_f32(i1.add(at + 4)), high);
+                at += 8;
+            }
+            let r01 = vpaddq_f32(vaddq_f32(sr0_lo, sr0_hi), vaddq_f32(sr1_lo, sr1_hi));
+            let i01 = vpaddq_f32(vaddq_f32(si0_lo, si0_hi), vaddq_f32(si1_lo, si1_hi));
+            let pair = vpaddq_f32(r01, i01);
+            let mut arr = [0.0f32; 4];
+            vst1q_f32(arr.as_mut_ptr(), pair);
+            let mut c0 = Complex::new(arr[0], arr[2]);
+            let mut c1 = Complex::new(arr[1], arr[3]);
+            if has_tail {
+                c0 = plane_tail(c0, r0, i0, taps, tail_from);
+                c1 = plane_tail(c1, r1, i1, taps, tail_from);
+            }
+            out_base.write(c0);
+            out_base.add(out_stride).write(c1);
+            re_base = re_base.add(2 * stride);
+            im_base = im_base.add(2 * stride);
+            out_base = out_base.add(2 * out_stride);
+            outputs -= 2;
+        }
+        if outputs == 1 {
+            let mut sr_lo = vdupq_n_f32(0.0);
+            let mut si_lo = vdupq_n_f32(0.0);
+            let mut sr_hi = vdupq_n_f32(0.0);
+            let mut si_hi = vdupq_n_f32(0.0);
+            let mut at = 0usize;
+            for block in blocks {
+                let low = vld1q_f32(block.as_ptr());
+                let high = vld1q_f32(block.as_ptr().add(4));
+                sr_lo = vfmaq_f32(sr_lo, vld1q_f32(re_base.add(at)), low);
+                si_lo = vfmaq_f32(si_lo, vld1q_f32(im_base.add(at)), low);
+                sr_hi = vfmaq_f32(sr_hi, vld1q_f32(re_base.add(at + 4)), high);
+                si_hi = vfmaq_f32(si_hi, vld1q_f32(im_base.add(at + 4)), high);
+                at += 8;
+            }
+            let mut c = Complex::new(
+                vaddvq_f32(vaddq_f32(sr_lo, sr_hi)),
+                vaddvq_f32(vaddq_f32(si_lo, si_hi)),
+            );
+            if has_tail {
+                c = plane_tail(c, re_base, im_base, taps, tail_from);
+            }
+            out_base.write(c);
+        }
+    }
+}
+
+#[inline(always)]
 fn interpolated_quad(
     sum: [float32x4_t; 2],
     re: &[f32; 4],
@@ -390,14 +581,16 @@ fn interpolated_quad(
     slope: &[f32; 4],
     mu: f32,
 ) -> [float32x4_t; 2] {
-    let taps = vfmaq_n_f32(load(lower), load(slope), mu);
-    [
-        vfmaq_f32(sum[0], load(re), taps),
-        vfmaq_f32(sum[1], load(im), taps),
-    ]
+    unsafe {
+        let taps = vfmaq_n_f32(load(lower), load(slope), mu);
+        [
+            vfmaq_f32(sum[0], load(re), taps),
+            vfmaq_f32(sum[1], load(im), taps),
+        ]
+    }
 }
 
-#[target_feature(enable = "neon")]
+#[inline(always)]
 fn plane_interpolated(
     re: &[f32],
     im: &[f32],
@@ -405,16 +598,16 @@ fn plane_interpolated(
     slope: &[f32],
     mu: f32,
 ) -> Complex<f32> {
-    let mut sum_re0 = vdupq_n_f32(0.0);
-    let mut sum_im0 = vdupq_n_f32(0.0);
-    let mut sum_re1 = vdupq_n_f32(0.0);
-    let mut sum_im1 = vdupq_n_f32(0.0);
     let (re_octs, re_rest) = re.as_chunks::<8>();
     let (im_octs, im_rest) = im.as_chunks::<8>();
     let (lo_octs, lo_rest) = lower.as_chunks::<8>();
     let (sl_octs, sl_rest) = slope.as_chunks::<8>();
-    for ((re, im), (lo, sl)) in re_octs.iter().zip(im_octs).zip(lo_octs.iter().zip(sl_octs)) {
-        unsafe {
+    unsafe {
+        let mut sum_re0 = vdupq_n_f32(0.0);
+        let mut sum_im0 = vdupq_n_f32(0.0);
+        let mut sum_re1 = vdupq_n_f32(0.0);
+        let mut sum_im1 = vdupq_n_f32(0.0);
+        for ((re, im), (lo, sl)) in re_octs.iter().zip(im_octs).zip(lo_octs.iter().zip(sl_octs)) {
             let t0 = vfmaq_n_f32(vld1q_f32(lo.as_ptr()), vld1q_f32(sl.as_ptr()), mu);
             let t1 = vfmaq_n_f32(
                 vld1q_f32(lo.as_ptr().add(4)),
@@ -426,23 +619,29 @@ fn plane_interpolated(
             sum_re1 = vfmaq_f32(sum_re1, vld1q_f32(re.as_ptr().add(4)), t1);
             sum_im1 = vfmaq_f32(sum_im1, vld1q_f32(im.as_ptr().add(4)), t1);
         }
+        if re_rest.is_empty() {
+            return Complex::new(
+                vaddvq_f32(vaddq_f32(sum_re0, sum_re1)),
+                vaddvq_f32(vaddq_f32(sum_im0, sum_im1)),
+            );
+        }
+        let (re_quads, re_tail) = re_rest.as_chunks::<4>();
+        let (im_quads, im_tail) = im_rest.as_chunks::<4>();
+        let (lo_quads, lo_tail) = lo_rest.as_chunks::<4>();
+        let (sl_quads, sl_tail) = sl_rest.as_chunks::<4>();
+        for ((re, im), (lo, sl)) in re_quads
+            .iter()
+            .zip(im_quads)
+            .zip(lo_quads.iter().zip(sl_quads))
+        {
+            let [r, i] = interpolated_quad([sum_re0, sum_im0], re, im, lo, sl, mu);
+            sum_re0 = r;
+            sum_im0 = i;
+        }
+        let sum = Complex::new(
+            vaddvq_f32(vaddq_f32(sum_re0, sum_re1)),
+            vaddvq_f32(vaddq_f32(sum_im0, sum_im1)),
+        );
+        interpolated_plane_tail(sum, re_tail, im_tail, lo_tail, sl_tail, mu)
     }
-    let (re_quads, re_tail) = re_rest.as_chunks::<4>();
-    let (im_quads, im_tail) = im_rest.as_chunks::<4>();
-    let (lo_quads, lo_tail) = lo_rest.as_chunks::<4>();
-    let (sl_quads, sl_tail) = sl_rest.as_chunks::<4>();
-    for ((re, im), (lo, sl)) in re_quads
-        .iter()
-        .zip(im_quads)
-        .zip(lo_quads.iter().zip(sl_quads))
-    {
-        let [r, i] = interpolated_quad([sum_re0, sum_im0], re, im, lo, sl, mu);
-        sum_re0 = r;
-        sum_im0 = i;
-    }
-    let sum = Complex::new(
-        vaddvq_f32(vaddq_f32(sum_re0, sum_re1)),
-        vaddvq_f32(vaddq_f32(sum_im0, sum_im1)),
-    );
-    interpolated_plane_tail(sum, re_tail, im_tail, lo_tail, sl_tail, mu)
 }

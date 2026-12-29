@@ -92,6 +92,41 @@ impl Isa {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "strided SIMD batch dot")]
+    pub(crate) unsafe fn plane_dot_strided(
+        self,
+        mut re_base: *const f32,
+        mut im_base: *const f32,
+        stride: usize,
+        taps: &[f32],
+        mut outputs: usize,
+        mut out_base: *mut Complex<f32>,
+        out_stride: usize,
+    ) {
+        unsafe {
+            while outputs >= 4 {
+                let re_ptrs = std::array::from_fn(|i| re_base.add(i * stride));
+                let im_ptrs = std::array::from_fn(|i| im_base.add(i * stride));
+                let values = self.plane_dot::<4>(re_ptrs, im_ptrs, taps);
+                for (i, value) in values.into_iter().enumerate() {
+                    out_base.add(i * out_stride).write(value);
+                }
+                re_base = re_base.add(4 * stride);
+                im_base = im_base.add(4 * stride);
+                out_base = out_base.add(4 * out_stride);
+                outputs -= 4;
+            }
+            while outputs > 0 {
+                let [value] = self.plane_dot::<1>([re_base], [im_base], taps);
+                out_base.write(value);
+                re_base = re_base.add(stride);
+                im_base = im_base.add(stride);
+                out_base = out_base.add(out_stride);
+                outputs -= 1;
+            }
+        }
+    }
+
     pub(crate) fn plane_interpolated(
         self,
         re: &[f32],

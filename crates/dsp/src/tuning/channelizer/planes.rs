@@ -1,5 +1,7 @@
 use std::f64::consts::TAU;
 
+use num_complex::Complex;
+
 /// Wanted bins are computed in groups of this many lanes.
 pub(super) const LANE_GROUP: usize = 4;
 
@@ -23,6 +25,56 @@ impl Planes {
         for plane in [&mut self.re, &mut self.im] {
             plane.clear();
             plane.resize(len, 0.0);
+        }
+    }
+
+    pub(super) fn push_complex(&mut self, input: &[Complex<f32>]) {
+        let add = input.len();
+        let base = self.re.len();
+        self.re.reserve(add);
+        self.im.reserve(add);
+        let rp = self.re.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+        let ip = self.im.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+        let mut done = 0;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{vld2q_f32, vst1q_f32};
+            let n = add & !3;
+            unsafe {
+                let sp = input.as_ptr().cast::<f32>();
+                while done < n {
+                    let v = vld2q_f32(sp.add(done * 2));
+                    vst1q_f32(rp.add(done), v.0);
+                    vst1q_f32(ip.add(done), v.1);
+                    done += 4;
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_mm_loadu_ps, _mm_shuffle_ps, _mm_storeu_ps};
+            let n = add & !3;
+            unsafe {
+                let sp = input.as_ptr().cast::<f32>();
+                while done < n {
+                    let a = _mm_loadu_ps(sp.add(done * 2));
+                    let b = _mm_loadu_ps(sp.add(done * 2 + 4));
+                    _mm_storeu_ps(rp.add(done), _mm_shuffle_ps::<0x88>(a, b));
+                    _mm_storeu_ps(ip.add(done), _mm_shuffle_ps::<0xDD>(a, b));
+                    done += 4;
+                }
+            }
+        }
+        for sample in &input[done..] {
+            unsafe {
+                rp.add(done).write(sample.re);
+                ip.add(done).write(sample.im);
+            }
+            done += 1;
+        }
+        unsafe {
+            self.re.set_len(base + add);
+            self.im.set_len(base + add);
         }
     }
 }

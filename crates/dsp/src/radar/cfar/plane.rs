@@ -29,11 +29,12 @@ impl Cfar {
             let above = &above[padded_row * stride..];
             let here = &mut here[..stride];
             here[0] = 0.0;
-            let mut running = 0.0f64;
-            for gate in 0..gates {
-                let value = if clutter { CLUTTER_FILL } else { line[gate] };
-                running += f64::from(value);
-                here[gate + 1] = above[gate + 1] + running;
+            if clutter {
+                for gate in 0..gates {
+                    here[gate + 1] = above[gate + 1] + (gate + 1) as f64 * f64::from(CLUTTER_FILL);
+                }
+            } else {
+                add_row_prefix(&mut here[1..], &above[1..], line);
             }
         }
     }
@@ -174,48 +175,93 @@ impl Cfar {
                         .chain(guarded_bases)
                         .all(|base| base + self.gates <= power.len())
                 );
-                for (gate, &cell) in line[interior_start..interior_end].iter().enumerate() {
-                    let gate = gate + interior_start;
-                    if cell <= 0.0 || cell.is_nan() {
-                        continue;
+                let mut gate = interior_start;
+                while gate + 8 <= interior_end && width >= 8 {
+                    let group = &line[gate..gate + 8];
+                    if let Some(max_cell) = finite_max(group) {
+                        if max_cell <= 0.0 {
+                            gate += 8;
+                            continue;
+                        }
+                        let probe = os_probe(max_cell, spec.alpha, spec.min_snr);
+                        let common_t = spec.train_range.saturating_sub(7);
+                        let g_bases = if common_t > 0 { guarded_bases } else { &[] };
+                        let crowded = unsafe {
+                            exceeds_gt_split(
+                                power,
+                                unguarded_bases,
+                                g_bases,
+                                clutter_cells,
+                                gate - reach + 7,
+                                width - 7,
+                                gate + spec.guard_range + 8,
+                                common_t,
+                                probe,
+                                max_gt,
+                            )
+                        };
+                        if crowded {
+                            gate += 8;
+                            continue;
+                        }
                     }
-                    let probe = os_probe(cell, spec.alpha, spec.min_snr);
-                    let outer_start = gate - reach;
-                    let right_start = gate + spec.guard_range + 1;
-                    let crowded = unsafe {
-                        exceeds_gt_split(
+                    for half in [gate, gate + 4] {
+                        self.detect_plane_os_quad(
                             power,
+                            rows,
                             unguarded_bases,
                             guarded_bases,
                             clutter_cells,
-                            outer_start,
+                            line,
+                            row,
+                            half,
+                            reach,
                             width,
-                            right_start,
-                            spec.train_range,
-                            probe,
+                            rank,
                             max_gt,
-                        )
-                    };
-                    if crowded {
-                        continue;
-                    }
-                    let outer = outer_start..outer_start + width;
-                    let left = outer_start..gate - spec.guard_range;
-                    let right = right_start..outer_start + width;
-                    self.gather_plane_rows(power, rows, &outer, &left, &right);
-                    let noise = order_statistic(&mut self.scratch, rank);
-                    if is_hit(cell, noise, spec.alpha, spec.min_snr) {
-                        keep.offer(
                             out,
-                            Hit {
-                                row: row as u32,
-                                gate: gate as u32,
-                                power: cell,
-                                noise,
-                            },
-                            |hit| hit.power,
+                            keep,
                         );
                     }
+                    gate += 8;
+                }
+                while gate + 4 <= interior_end && width >= 4 {
+                    self.detect_plane_os_quad(
+                        power,
+                        rows,
+                        unguarded_bases,
+                        guarded_bases,
+                        clutter_cells,
+                        line,
+                        row,
+                        gate,
+                        reach,
+                        width,
+                        rank,
+                        max_gt,
+                        out,
+                        keep,
+                    );
+                    gate += 4;
+                }
+                while gate < interior_end {
+                    self.detect_plane_os_cell(
+                        power,
+                        rows,
+                        unguarded_bases,
+                        guarded_bases,
+                        clutter_cells,
+                        row,
+                        gate,
+                        line[gate],
+                        reach,
+                        width,
+                        rank,
+                        max_gt,
+                        out,
+                        keep,
+                    );
+                    gate += 1;
                 }
             }
         }
@@ -232,6 +278,138 @@ impl Cfar {
                 guard_row_count,
                 out,
                 keep,
+            );
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "interior OS-CFAR quad shares row state"
+    )]
+    fn detect_plane_os_quad(
+        &mut self,
+        power: &[f32],
+        rows: &[PlaneRow],
+        unguarded_bases: &[usize],
+        guarded_bases: &[usize],
+        clutter_cells: usize,
+        line: &[f32],
+        row: usize,
+        gate: usize,
+        reach: usize,
+        width: usize,
+        rank: f32,
+        max_gt: usize,
+        out: &mut Vec<Hit>,
+        keep: &mut Strongest,
+    ) {
+        let spec = self.spec;
+        if let Some(max_cell) = finite_max(&line[gate..gate + 4]) {
+            if max_cell <= 0.0 {
+                return;
+            }
+            let probe = os_probe(max_cell, spec.alpha, spec.min_snr);
+            let common_t = spec.train_range.saturating_sub(3);
+            let g_bases = if common_t > 0 { guarded_bases } else { &[] };
+            let crowded = unsafe {
+                exceeds_gt_split(
+                    power,
+                    unguarded_bases,
+                    g_bases,
+                    clutter_cells,
+                    gate - reach + 3,
+                    width - 3,
+                    gate + spec.guard_range + 4,
+                    common_t,
+                    probe,
+                    max_gt,
+                )
+            };
+            if crowded {
+                return;
+            }
+        }
+        for k in 0..4 {
+            let g = gate + k;
+            self.detect_plane_os_cell(
+                power,
+                rows,
+                unguarded_bases,
+                guarded_bases,
+                clutter_cells,
+                row,
+                g,
+                line[g],
+                reach,
+                width,
+                rank,
+                max_gt,
+                out,
+                keep,
+            );
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "interior OS-CFAR cell shares row state"
+    )]
+    fn detect_plane_os_cell(
+        &mut self,
+        power: &[f32],
+        rows: &[PlaneRow],
+        unguarded_bases: &[usize],
+        guarded_bases: &[usize],
+        clutter_cells: usize,
+        row: usize,
+        gate: usize,
+        cell: f32,
+        reach: usize,
+        width: usize,
+        rank: f32,
+        max_gt: usize,
+        out: &mut Vec<Hit>,
+        keep: &mut Strongest,
+    ) {
+        let spec = self.spec;
+        if cell <= 0.0 || cell.is_nan() {
+            return;
+        }
+        let probe = os_probe(cell, spec.alpha, spec.min_snr);
+        let outer_start = gate - reach;
+        let right_start = gate + spec.guard_range + 1;
+        let crowded = unsafe {
+            exceeds_gt_split(
+                power,
+                unguarded_bases,
+                guarded_bases,
+                clutter_cells,
+                outer_start,
+                width,
+                right_start,
+                spec.train_range,
+                probe,
+                max_gt,
+            )
+        };
+        if crowded {
+            return;
+        }
+        let outer = outer_start..outer_start + width;
+        let left = outer_start..gate - spec.guard_range;
+        let right = right_start..outer_start + width;
+        self.gather_plane_rows(power, rows, &outer, &left, &right);
+        let noise = order_statistic(&mut self.scratch, rank);
+        if is_hit(cell, noise, spec.alpha, spec.min_snr) {
+            keep.offer(
+                out,
+                Hit {
+                    row: row as u32,
+                    gate: gate as u32,
+                    power: cell,
+                    noise,
+                },
+                |hit| hit.power,
             );
         }
     }
@@ -338,6 +516,62 @@ impl Cfar {
     }
 }
 
+#[inline]
+fn finite_max(values: &[f32]) -> Option<f32> {
+    let mut best = 0.0f32;
+    for &v in values {
+        if v.is_nan() {
+            return None;
+        }
+        if v > best {
+            best = v;
+        }
+    }
+    Some(best)
+}
+
+fn add_row_prefix(here: &mut [f64], above: &[f64], line: &[f32]) {
+    let len = here.len().min(above.len()).min(line.len());
+    let mut i = 0;
+    #[cfg(target_arch = "aarch64")]
+    let mut running = {
+        use std::arch::aarch64::{
+            vaddq_f64, vcvt_f64_f32, vcvt_high_f64_f32, vdupq_laneq_f64, vdupq_n_f64, vextq_f64,
+            vget_low_f32, vgetq_lane_f64, vld1q_f32, vld1q_f64, vst1q_f64,
+        };
+        let n = len & !3;
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let mut base = zero;
+            let sp = line.as_ptr();
+            let ap = above.as_ptr();
+            let hp = here.as_mut_ptr();
+            while i < n {
+                let v = vld1q_f32(sp.add(i));
+                let a = vcvt_f64_f32(vget_low_f32(v));
+                let b = vcvt_high_f64_f32(v);
+                let p0 = vaddq_f64(a, vextq_f64::<1>(zero, a));
+                let p1 = vaddq_f64(b, vextq_f64::<1>(zero, b));
+                let p1 = vaddq_f64(p1, vdupq_laneq_f64::<1>(p0));
+                let o0 = vaddq_f64(p0, base);
+                let o1 = vaddq_f64(p1, base);
+                vst1q_f64(hp.add(i), vaddq_f64(vld1q_f64(ap.add(i)), o0));
+                vst1q_f64(hp.add(i + 2), vaddq_f64(vld1q_f64(ap.add(i + 2)), o1));
+                base = vdupq_laneq_f64::<1>(o1);
+                i += 4;
+            }
+            vgetq_lane_f64::<0>(base)
+        }
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let mut running = 0.0f64;
+    while i < len {
+        running += f64::from(line[i]);
+        here[i] = above[i] + running;
+        i += 1;
+    }
+}
+
 /// Whether more than `max_gt` training cells exceed `probe`.
 ///
 /// # Safety
@@ -368,55 +602,102 @@ unsafe fn exceeds_gt_split(
     #[cfg(target_arch = "aarch64")]
     {
         use std::arch::aarch64::{
-            vaddvq_u32, vcgtq_f32, vdupq_n_f32, vdupq_n_u32, vld1q_f32, vsubq_u32,
+            vaddq_u32, vaddvq_u32, vandq_u32, vcgtq_f32, vdupq_n_f32, vdupq_n_u32, vld1q_f32,
+            vld1q_u32, vsubq_u32,
         };
+        const TAIL_MASKS: [[u32; 4]; 4] = [
+            [0, 0, 0, 0],
+            [0, 0, 0, u32::MAX],
+            [0, 0, u32::MAX, u32::MAX],
+            [0, u32::MAX, u32::MAX, u32::MAX],
+        ];
         let (quads_w, tail_w) = (width / 4, width & 3);
         let (quads_t, tail_t) = (train_range / 4, train_range & 3);
         let cells = power.as_ptr();
         unsafe {
             let limit = vdupq_n_f32(probe);
-            let mut above = vdupq_n_u32(0);
+            let mask_w = vld1q_u32(TAIL_MASKS[tail_w].as_ptr());
+            let mask_t = vld1q_u32(TAIL_MASKS[tail_t].as_ptr());
+            let mut above0 = vdupq_n_u32(0);
+            let mut above1 = vdupq_n_u32(0);
             let mut seen = gt;
             for &base in unguarded_bases {
                 let row = cells.add(base + outer_start);
-                for quad in 0..quads_w {
-                    above = vsubq_u32(above, vcgtq_f32(vld1q_f32(row.add(4 * quad)), limit));
-                }
-                for cell in 0..tail_w {
-                    gt += usize::from(*row.add(4 * quads_w + cell) > probe);
+                if width >= 4 {
+                    let mut quad = 0;
+                    while quad + 1 < quads_w {
+                        above0 = vsubq_u32(above0, vcgtq_f32(vld1q_f32(row.add(4 * quad)), limit));
+                        above1 =
+                            vsubq_u32(above1, vcgtq_f32(vld1q_f32(row.add(4 * quad + 4)), limit));
+                        quad += 2;
+                    }
+                    if quad < quads_w {
+                        above0 = vsubq_u32(above0, vcgtq_f32(vld1q_f32(row.add(4 * quad)), limit));
+                    }
+                    if tail_w != 0 {
+                        let tail_cmp =
+                            vandq_u32(vcgtq_f32(vld1q_f32(row.add(width - 4)), limit), mask_w);
+                        above1 = vsubq_u32(above1, tail_cmp);
+                    }
+                } else {
+                    for cell in 0..width {
+                        gt += usize::from(*row.add(cell) > probe);
+                    }
                 }
                 seen += width;
                 if seen > max_gt {
-                    gt += vaddvq_u32(above) as usize;
+                    gt += vaddvq_u32(vaddq_u32(above0, above1)) as usize;
                     if gt > max_gt {
                         return true;
                     }
-                    above = vdupq_n_u32(0);
+                    above0 = vdupq_n_u32(0);
+                    above1 = vdupq_n_u32(0);
                     seen = gt;
                 }
             }
             for &base in guarded_bases {
                 let left = cells.add(base + outer_start);
                 let right = cells.add(base + right_start);
-                for quad in 0..quads_t {
-                    above = vsubq_u32(above, vcgtq_f32(vld1q_f32(left.add(4 * quad)), limit));
-                    above = vsubq_u32(above, vcgtq_f32(vld1q_f32(right.add(4 * quad)), limit));
-                }
-                for cell in 0..tail_t {
-                    gt += usize::from(*left.add(4 * quads_t + cell) > probe);
-                    gt += usize::from(*right.add(4 * quads_t + cell) > probe);
+                if train_range >= 4 {
+                    for quad in 0..quads_t {
+                        above0 = vsubq_u32(above0, vcgtq_f32(vld1q_f32(left.add(4 * quad)), limit));
+                        above1 =
+                            vsubq_u32(above1, vcgtq_f32(vld1q_f32(right.add(4 * quad)), limit));
+                    }
+                    if tail_t != 0 {
+                        above0 = vsubq_u32(
+                            above0,
+                            vandq_u32(
+                                vcgtq_f32(vld1q_f32(left.add(train_range - 4)), limit),
+                                mask_t,
+                            ),
+                        );
+                        above1 = vsubq_u32(
+                            above1,
+                            vandq_u32(
+                                vcgtq_f32(vld1q_f32(right.add(train_range - 4)), limit),
+                                mask_t,
+                            ),
+                        );
+                    }
+                } else {
+                    for cell in 0..train_range {
+                        gt += usize::from(*left.add(cell) > probe);
+                        gt += usize::from(*right.add(cell) > probe);
+                    }
                 }
                 seen += 2 * train_range;
                 if seen > max_gt {
-                    gt += vaddvq_u32(above) as usize;
+                    gt += vaddvq_u32(vaddq_u32(above0, above1)) as usize;
                     if gt > max_gt {
                         return true;
                     }
-                    above = vdupq_n_u32(0);
+                    above0 = vdupq_n_u32(0);
+                    above1 = vdupq_n_u32(0);
                     seen = gt;
                 }
             }
-            gt += vaddvq_u32(above) as usize;
+            gt += vaddvq_u32(vaddq_u32(above0, above1)) as usize;
         }
         gt > max_gt
     }

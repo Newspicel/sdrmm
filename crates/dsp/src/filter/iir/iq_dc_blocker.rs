@@ -52,7 +52,11 @@ impl IqDcBlocker {
         if !self.mean.is_finite() {
             self.reset();
         }
-        let (strides, tail) = samples.as_chunks_mut::<STRIDE>();
+        #[cfg(target_arch = "aarch64")]
+        let rest = self.process_neon(samples);
+        #[cfg(not(target_arch = "aarch64"))]
+        let rest = samples;
+        let (strides, tail) = rest.as_chunks_mut::<STRIDE>();
         for stride in strides {
             if stride.iter().all(|s| s.is_finite()) {
                 self.stride(stride);
@@ -66,6 +70,134 @@ impl IqDcBlocker {
             self.step(s);
         }
         self.mean = flush_denormal_iq(self.mean);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn process_neon<'a>(&mut self, samples: &'a mut [Complex<f32>]) -> &'a mut [Complex<f32>] {
+        use std::arch::aarch64::{
+            float32x4x2_t, vandq_u32, vdupq_n_f32, vdupq_n_u32, vextq_f32, vfmaq_laneq_f32,
+            vfmaq_n_f32, vgetq_lane_f32, vld1q_f32, vld2q_f32, vmaxq_u32, vmaxvq_u32, vmulq_n_f32,
+            vreinterpretq_u32_f32, vst2q_f32, vsubq_f32,
+        };
+        let (blocks, rest) = samples.as_chunks_mut::<16>();
+        if blocks.is_empty() {
+            return rest;
+        }
+        let c = self.coeff;
+        let [_, a1, a2, a3, a4] = self.powers;
+        let a5 = a4 * a1;
+        let a6 = a4 * a2;
+        let a7 = a4 * a3;
+        let a8 = a4 * a4;
+        let a9 = a8 * a1;
+        let a10 = a8 * a2;
+        let a11 = a8 * a3;
+        let a12 = a8 * a4;
+        let a13 = a12 * a1;
+        let a14 = a12 * a2;
+        let a15 = a12 * a3;
+        let a16 = a8 * a8;
+        let w0_arr = [a1, a2, a3, a4];
+        let w4_arr = [a5, a6, a7, a8];
+        let w8_arr = [a9, a10, a11, a12];
+        let w12_arr = [a13, a14, a15, a16];
+        unsafe {
+            let zero = vdupq_n_f32(0.0);
+            let exp_mask = vdupq_n_u32(0x7F80_0000);
+            let w0 = vld1q_f32(w0_arr.as_ptr());
+            let w4 = vld1q_f32(w4_arr.as_ptr());
+            let w8 = vld1q_f32(w8_arr.as_ptr());
+            let w12 = vld1q_f32(w12_arr.as_ptr());
+            let mut m_re = self.mean.re;
+            let mut m_im = self.mean.im;
+            for block in blocks {
+                let ptr = block.as_mut_ptr().cast::<f32>();
+                let v0 = vld2q_f32(ptr);
+                let v1 = vld2q_f32(ptr.add(8));
+                let v2 = vld2q_f32(ptr.add(16));
+                let v3 = vld2q_f32(ptr.add(24));
+                let e0 = vmaxq_u32(
+                    vandq_u32(vreinterpretq_u32_f32(v0.0), exp_mask),
+                    vandq_u32(vreinterpretq_u32_f32(v0.1), exp_mask),
+                );
+                let e1 = vmaxq_u32(
+                    vandq_u32(vreinterpretq_u32_f32(v1.0), exp_mask),
+                    vandq_u32(vreinterpretq_u32_f32(v1.1), exp_mask),
+                );
+                let e2 = vmaxq_u32(
+                    vandq_u32(vreinterpretq_u32_f32(v2.0), exp_mask),
+                    vandq_u32(vreinterpretq_u32_f32(v2.1), exp_mask),
+                );
+                let e3 = vmaxq_u32(
+                    vandq_u32(vreinterpretq_u32_f32(v3.0), exp_mask),
+                    vandq_u32(vreinterpretq_u32_f32(v3.1), exp_mask),
+                );
+                if vmaxvq_u32(vmaxq_u32(vmaxq_u32(e0, e1), vmaxq_u32(e2, e3))) == 0x7F80_0000 {
+                    self.mean = Complex::new(m_re, m_im);
+                    for s in block.iter_mut() {
+                        self.step(s);
+                    }
+                    m_re = self.mean.re;
+                    m_im = self.mean.im;
+                    continue;
+                }
+
+                let tr0 = vfmaq_n_f32(v0.0, vextq_f32::<3>(zero, v0.0), a1);
+                let tr1 = vfmaq_n_f32(v1.0, vextq_f32::<3>(zero, v1.0), a1);
+                let tr2 = vfmaq_n_f32(v2.0, vextq_f32::<3>(zero, v2.0), a1);
+                let tr3 = vfmaq_n_f32(v3.0, vextq_f32::<3>(zero, v3.0), a1);
+                let pr0 = vfmaq_n_f32(tr0, vextq_f32::<2>(zero, tr0), a2);
+                let mut pr1 = vfmaq_n_f32(tr1, vextq_f32::<2>(zero, tr1), a2);
+                let mut pr2 = vfmaq_n_f32(tr2, vextq_f32::<2>(zero, tr2), a2);
+                let mut pr3 = vfmaq_n_f32(tr3, vextq_f32::<2>(zero, tr3), a2);
+                pr1 = vfmaq_laneq_f32::<3>(pr1, w0, pr0);
+                pr3 = vfmaq_laneq_f32::<3>(pr3, w0, pr2);
+                pr2 = vfmaq_laneq_f32::<3>(pr2, w0, pr1);
+                pr3 = vfmaq_laneq_f32::<3>(pr3, w4, pr1);
+
+                let cr0 = vmulq_n_f32(pr0, c);
+                let cr1 = vmulq_n_f32(pr1, c);
+                let cr2 = vmulq_n_f32(pr2, c);
+                let cr3 = vmulq_n_f32(pr3, c);
+                let cur_re = m_re;
+                m_re = cur_re.mul_add(a16, vgetq_lane_f32::<3>(cr3));
+                let or0 = vsubq_f32(v0.0, vfmaq_n_f32(cr0, w0, cur_re));
+                let or1 = vsubq_f32(v1.0, vfmaq_n_f32(cr1, w4, cur_re));
+                let or2 = vsubq_f32(v2.0, vfmaq_n_f32(cr2, w8, cur_re));
+                let or3 = vsubq_f32(v3.0, vfmaq_n_f32(cr3, w12, cur_re));
+
+                let ti0 = vfmaq_n_f32(v0.1, vextq_f32::<3>(zero, v0.1), a1);
+                let ti1 = vfmaq_n_f32(v1.1, vextq_f32::<3>(zero, v1.1), a1);
+                let ti2 = vfmaq_n_f32(v2.1, vextq_f32::<3>(zero, v2.1), a1);
+                let ti3 = vfmaq_n_f32(v3.1, vextq_f32::<3>(zero, v3.1), a1);
+                let pi0 = vfmaq_n_f32(ti0, vextq_f32::<2>(zero, ti0), a2);
+                let mut pi1 = vfmaq_n_f32(ti1, vextq_f32::<2>(zero, ti1), a2);
+                let mut pi2 = vfmaq_n_f32(ti2, vextq_f32::<2>(zero, ti2), a2);
+                let mut pi3 = vfmaq_n_f32(ti3, vextq_f32::<2>(zero, ti3), a2);
+                pi1 = vfmaq_laneq_f32::<3>(pi1, w0, pi0);
+                pi3 = vfmaq_laneq_f32::<3>(pi3, w0, pi2);
+                pi2 = vfmaq_laneq_f32::<3>(pi2, w0, pi1);
+                pi3 = vfmaq_laneq_f32::<3>(pi3, w4, pi1);
+
+                let ci0 = vmulq_n_f32(pi0, c);
+                let ci1 = vmulq_n_f32(pi1, c);
+                let ci2 = vmulq_n_f32(pi2, c);
+                let ci3 = vmulq_n_f32(pi3, c);
+                let cur_im = m_im;
+                m_im = cur_im.mul_add(a16, vgetq_lane_f32::<3>(ci3));
+                let oi0 = vsubq_f32(v0.1, vfmaq_n_f32(ci0, w0, cur_im));
+                let oi1 = vsubq_f32(v1.1, vfmaq_n_f32(ci1, w4, cur_im));
+                let oi2 = vsubq_f32(v2.1, vfmaq_n_f32(ci2, w8, cur_im));
+                let oi3 = vsubq_f32(v3.1, vfmaq_n_f32(ci3, w12, cur_im));
+
+                vst2q_f32(ptr, float32x4x2_t(or0, oi0));
+                vst2q_f32(ptr.add(8), float32x4x2_t(or1, oi1));
+                vst2q_f32(ptr.add(16), float32x4x2_t(or2, oi2));
+                vst2q_f32(ptr.add(24), float32x4x2_t(or3, oi3));
+            }
+            self.mean = Complex::new(m_re, m_im);
+        }
+        rest
     }
 
     fn stride(&mut self, stride: &mut [Complex<f32>; STRIDE]) {

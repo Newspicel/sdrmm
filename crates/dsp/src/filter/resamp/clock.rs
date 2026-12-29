@@ -1,7 +1,7 @@
 /// Branches of the free-running clock's table, between which it interpolates.
 pub(super) const FREE_PHASES: usize = 128;
 const MAX_EXACT_PHASES: usize = 512;
-const MAX_EXACT_TAPS: usize = 16_384;
+const MAX_EXACT_TAPS: usize = 32_768;
 /// Relative error below which a whole number of input steps counts as exact.
 const EXACT_TOLERANCE: f64 = 1e-9;
 

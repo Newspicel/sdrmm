@@ -9,8 +9,6 @@ use crate::filter::fir::{DelayLine, Isa, StreamFir, plane_interpolated, reversed
 
 /// Branch lengths round up to this, a whole number of kernel lanes.
 const TAP_MULTIPLE: usize = 8;
-/// Outputs of one exact branch computed side by side.
-const BATCH: usize = 4;
 /// The cutoff of a resampler that keeps the whole band, as a share of the lower rate.
 const WHOLE_BAND_CUTOFF: f64 = 0.45;
 
@@ -30,14 +28,6 @@ pub struct FracResampler {
     im: DelayLine<f32>,
     decimator: Option<StreamFir<Complex<f32>, f32>>,
     isa: Isa,
-}
-
-/// A run of outputs that share one exact branch, and the slots they fill.
-struct Sequence<I> {
-    ticks: usize,
-    stride: usize,
-    outputs: usize,
-    slots: I,
 }
 
 impl FracResampler {
@@ -216,15 +206,33 @@ impl FracResampler {
         let first = out.len();
         out.reserve(count);
         let dst = &mut out.spare_capacity_mut()[..count];
+        let tpp = self.taps_per_phase;
+        let (re, im) = (self.re.rows_from(0), self.im.rows_from(0));
+        let bound = re.len().min(im.len());
+        let re_ptr = re.as_ptr();
+        let im_ptr = im.as_ptr();
+        let out_ptr = dst.as_mut_ptr().cast::<Complex<f32>>();
         for lead in 0..phases.min(count) {
-            let mut sequence = Sequence {
-                ticks: ticks + lead * advance,
-                stride: advance,
-                outputs: (count - lead).div_ceil(phases),
-                slots: lead,
-            };
-            self.fill::<BATCH>(&mut sequence, phases, dst);
-            self.fill::<1>(&mut sequence, phases, dst);
+            let lead_ticks = ticks + lead * advance;
+            let outputs = (count - lead).div_ceil(phases);
+            let row = lead_ticks % phases;
+            let taps = &self.rows[row * tpp..(row + 1) * tpp];
+            let window = lead_ticks / phases + 1 - tpp;
+            let last_window = window + (outputs - 1) * advance;
+            let last_slot = lead + (outputs - 1) * phases;
+            assert!(last_window + tpp <= bound);
+            assert!(last_slot < count);
+            unsafe {
+                self.isa.plane_dot_strided(
+                    re_ptr.add(window),
+                    im_ptr.add(window),
+                    advance,
+                    taps,
+                    outputs,
+                    out_ptr.add(lead),
+                    phases,
+                );
+            }
         }
         unsafe {
             out.set_len(first + count);
@@ -239,51 +247,6 @@ impl FracResampler {
         };
     }
 
-    fn fill<const N: usize>(
-        &self,
-        sequence: &mut Sequence<usize>,
-        phases: usize,
-        out: &mut [std::mem::MaybeUninit<Complex<f32>>],
-    ) {
-        let batches = sequence.outputs / N;
-        if batches == 0 {
-            return;
-        }
-        let tpp = self.taps_per_phase;
-        let row = sequence.ticks % phases;
-        let taps = &self.rows[row * tpp..(row + 1) * tpp];
-        let (re, im) = (self.re.rows_from(0), self.im.rows_from(0));
-        let mut slot = sequence.slots;
-        let mut window = sequence.ticks / phases + 1 - tpp;
-        let stride = sequence.stride;
-        let step_window = N * stride;
-        let last_window = window + (batches * N - 1) * stride;
-        let last_slot = slot + (batches * N - 1) * phases;
-        assert!(last_window + tpp <= re.len().min(im.len()));
-        assert!(last_slot < out.len());
-        let re_ptr = re.as_ptr();
-        let im_ptr = im.as_ptr();
-        for _ in 0..batches {
-            let values = unsafe {
-                let re_ptrs: [*const f32; N] =
-                    std::array::from_fn(|i| re_ptr.add(window + i * stride));
-                let im_ptrs: [*const f32; N] =
-                    std::array::from_fn(|i| im_ptr.add(window + i * stride));
-                self.isa.plane_dot(re_ptrs, im_ptrs, taps)
-            };
-            for value in values {
-                unsafe {
-                    out.get_unchecked_mut(slot).write(value);
-                }
-                slot += phases;
-            }
-            window += step_window;
-        }
-        sequence.ticks += batches * step_window * phases;
-        sequence.outputs -= batches * N;
-        sequence.slots = slot;
-    }
-
     fn emit_free(&mut self, out: &mut Vec<Complex<f32>>) {
         let Clock::Free {
             step,
@@ -293,7 +256,15 @@ impl FracResampler {
             return;
         };
         let tpp = self.taps_per_phase;
-        while self.position < self.re.len() {
+        let avail = self.re.len();
+        if self.position >= avail {
+            return;
+        }
+        let estimate = (((avail - self.position) as f64 / step).ceil() as usize).max(1) + 2;
+        out.reserve(estimate);
+        let re = self.re.rows_from(0);
+        let im = self.im.rows_from(0);
+        while self.position < avail {
             let phase = *fraction * FREE_PHASES as f64;
             let row = phase as usize;
             let mu = (phase - row as f64) as f32;
@@ -301,8 +272,8 @@ impl FracResampler {
             let window = self.position + 1 - tpp;
             out.push(plane_interpolated(
                 self.isa,
-                &self.re.rows_from(window)[..tpp],
-                &self.im.rows_from(window)[..tpp],
+                &re[window..window + tpp],
+                &im[window..window + tpp],
                 &self.rows[taps.clone()],
                 &self.slopes[taps],
                 mu,

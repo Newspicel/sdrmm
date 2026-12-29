@@ -62,12 +62,64 @@ impl Cfar {
             let r_hi = &prefix[interior_start + reach + 1..=interior_end + reach];
             let r_lo =
                 &prefix[interior_start + spec.guard_range + 1..=interior_end + spec.guard_range];
-            for idx in 0..count {
+            let mut idx = 0;
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::{
+                    vaddq_f64, vandq_u32, vcgeq_f32, vcgtq_f32, vcombine_f32, vcvt_f32_f64,
+                    vdupq_n_f32, vld1q_f32, vld1q_f64, vmaxvq_u32, vmulq_f32, vmulq_n_f64,
+                    vsubq_f64,
+                };
+                let n = count & !3;
+                unsafe {
+                    let cp = cells.as_ptr();
+                    let lhp = l_hi.as_ptr();
+                    let llp = l_lo.as_ptr();
+                    let rhp = r_hi.as_ptr();
+                    let rlp = r_lo.as_ptr();
+                    let vzero = vdupq_n_f32(0.0);
+                    let vfactor = vdupq_n_f32(factor);
+                    let valpha = vdupq_n_f32(spec.alpha);
+                    while idx < n {
+                        let s0 = vaddq_f64(
+                            vsubq_f64(vld1q_f64(lhp.add(idx)), vld1q_f64(llp.add(idx))),
+                            vsubq_f64(vld1q_f64(rhp.add(idx)), vld1q_f64(rlp.add(idx))),
+                        );
+                        let s1 = vaddq_f64(
+                            vsubq_f64(vld1q_f64(lhp.add(idx + 2)), vld1q_f64(llp.add(idx + 2))),
+                            vsubq_f64(vld1q_f64(rhp.add(idx + 2)), vld1q_f64(rlp.add(idx + 2))),
+                        );
+                        let noise = vcombine_f32(
+                            vcvt_f32_f64(vmulq_n_f64(s0, inv_full)),
+                            vcvt_f32_f64(vmulq_n_f64(s1, inv_full)),
+                        );
+                        let cell = vld1q_f32(cp.add(idx));
+                        let pos = vcgtq_f32(noise, vzero);
+                        let above_factor = vcgeq_f32(cell, vmulq_f32(vfactor, noise));
+                        let above_alpha = vcgtq_f32(cell, vmulq_f32(valpha, noise));
+                        let mask = vandq_u32(pos, vandq_u32(above_factor, above_alpha));
+                        if vmaxvq_u32(mask) != 0 {
+                            for k in 0..4 {
+                                let j = idx + k;
+                                let c = cells[j];
+                                let n_val =
+                                    (((l_hi[j] - l_lo[j]) + (r_hi[j] - r_lo[j])) * inv_full) as f32;
+                                if n_val > 0.0 && c >= factor * n_val && c > spec.alpha * n_val {
+                                    offer_hit(out, keep, row, interior_start + j, c, n_val);
+                                }
+                            }
+                        }
+                        idx += 4;
+                    }
+                }
+            }
+            while idx < count {
                 let cell = cells[idx];
                 let noise = (((l_hi[idx] - l_lo[idx]) + (r_hi[idx] - r_lo[idx])) * inv_full) as f32;
                 if noise > 0.0 && cell >= factor * noise && cell > spec.alpha * noise {
                     offer_hit(out, keep, row, interior_start + idx, cell, noise);
                 }
+                idx += 1;
             }
         }
         for (gate, &cell) in line.iter().enumerate().skip(interior_end) {
@@ -237,9 +289,43 @@ fn offer_hit(
 
 pub(super) fn fill_prefix(prefix: &mut [f64], line: &[f32]) {
     prefix[0] = 0.0;
+    let dst = &mut prefix[1..];
+    let len = dst.len().min(line.len());
+    let mut i = 0;
+    #[cfg(target_arch = "aarch64")]
+    let mut running = {
+        use std::arch::aarch64::{
+            vaddq_f64, vcvt_f64_f32, vcvt_high_f64_f32, vdupq_laneq_f64, vdupq_n_f64, vextq_f64,
+            vget_low_f32, vgetq_lane_f64, vld1q_f32, vst1q_f64,
+        };
+        let n = len & !3;
+        unsafe {
+            let zero = vdupq_n_f64(0.0);
+            let mut base = zero;
+            let sp = line.as_ptr();
+            let dp = dst.as_mut_ptr();
+            while i < n {
+                let v = vld1q_f32(sp.add(i));
+                let a = vcvt_f64_f32(vget_low_f32(v));
+                let b = vcvt_high_f64_f32(v);
+                let p0 = vaddq_f64(a, vextq_f64::<1>(zero, a));
+                let p1 = vaddq_f64(b, vextq_f64::<1>(zero, b));
+                let p1 = vaddq_f64(p1, vdupq_laneq_f64::<1>(p0));
+                let o0 = vaddq_f64(p0, base);
+                let o1 = vaddq_f64(p1, base);
+                vst1q_f64(dp.add(i), o0);
+                vst1q_f64(dp.add(i + 2), o1);
+                base = vdupq_laneq_f64::<1>(o1);
+                i += 4;
+            }
+            vgetq_lane_f64::<0>(base)
+        }
+    };
+    #[cfg(not(target_arch = "aarch64"))]
     let mut running = 0.0f64;
-    for (slot, value) in prefix[1..].iter_mut().zip(line) {
-        running += f64::from(*value);
-        *slot = running;
+    while i < len {
+        running += f64::from(line[i]);
+        dst[i] = running;
+        i += 1;
     }
 }

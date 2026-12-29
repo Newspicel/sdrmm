@@ -141,7 +141,7 @@ impl RealInterpolator {
         for (phase, buf) in self.phases.iter_mut().zip(&mut self.scratch) {
             phase.process(input, buf);
         }
-        interleave(&self.scratch, n, out);
+        interleave_real(&self.scratch, n, out);
     }
 }
 
@@ -186,8 +186,83 @@ impl Interpolator {
         for (phase, buf) in self.phases.iter_mut().zip(&mut self.scratch) {
             phase.process(input, buf);
         }
-        interleave(&self.scratch, n, out);
+        interleave_complex(&self.scratch, n, out);
     }
+}
+
+fn interleave_real(lanes: &[Vec<f32>], len: usize, out: &mut Vec<f32>) {
+    if let [a, b] = lanes {
+        let base = out.len();
+        let dst = out.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+        let mut i = 0;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{float32x4x2_t, vld1q_f32, vst2q_f32};
+            let n = len & !3;
+            unsafe {
+                let ap = a.as_ptr();
+                let bp = b.as_ptr();
+                while i < n {
+                    vst2q_f32(
+                        dst.add(2 * i),
+                        float32x4x2_t(vld1q_f32(ap.add(i)), vld1q_f32(bp.add(i))),
+                    );
+                    i += 4;
+                }
+            }
+        }
+        while i < len {
+            unsafe {
+                dst.add(2 * i).write(a[i]);
+                dst.add(2 * i + 1).write(b[i]);
+            }
+            i += 1;
+        }
+        unsafe { out.set_len(base + 2 * len) };
+        return;
+    }
+    interleave(lanes, len, out);
+}
+
+fn interleave_complex(lanes: &[Vec<Complex<f32>>], len: usize, out: &mut Vec<Complex<f32>>) {
+    if let [a, b] = lanes {
+        let base = out.len();
+        let dst = out.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+        let mut i = 0;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{
+                vld1q_f32, vreinterpretq_f32_u64, vreinterpretq_u64_f32, vst1q_f32, vzip1q_u64,
+                vzip2q_u64,
+            };
+            let n = len & !1;
+            unsafe {
+                let ap = a.as_ptr().cast::<f32>();
+                let bp = b.as_ptr().cast::<f32>();
+                while i < n {
+                    let va = vreinterpretq_u64_f32(vld1q_f32(ap.add(2 * i)));
+                    let vb = vreinterpretq_u64_f32(vld1q_f32(bp.add(2 * i)));
+                    vst1q_f32(dst.add(4 * i), vreinterpretq_f32_u64(vzip1q_u64(va, vb)));
+                    vst1q_f32(
+                        dst.add(4 * i + 4),
+                        vreinterpretq_f32_u64(vzip2q_u64(va, vb)),
+                    );
+                    i += 2;
+                }
+            }
+        }
+        while i < len {
+            unsafe {
+                let p = dst.add(4 * i).cast::<Complex<f32>>();
+                p.write(a[i]);
+                p.add(1).write(b[i]);
+            }
+            i += 1;
+        }
+        unsafe { out.set_len(base + 2 * len) };
+        return;
+    }
+    interleave(lanes, len, out);
 }
 
 fn interleave<T: Copy>(lanes: &[Vec<T>], len: usize, out: &mut Vec<T>) {
