@@ -95,13 +95,27 @@ impl CckDemod {
             out.fill(Complex::new(0.0, 0.0));
             return;
         };
-        self.bank_at(acquisition.origin, symbol, out);
-        for slot in out.iter_mut() {
-            *slot = acquisition.anchor.correct(symbol, *slot);
+        let factor = acquisition.anchor.factor(symbol);
+        let mut chips = [Complex::new(0.0, 0.0); CHIPS];
+        self.params.shaper.block(
+            &self.filtered,
+            acquisition.origin,
+            symbol * CHIPS,
+            &mut chips,
+        );
+        for chip in &mut chips {
+            *chip *= factor;
         }
+        self.params.codebook.correlate(&chips, out);
     }
 
-    fn tracked_bank(&self, timing: &ChipTiming, symbol: usize, out: &mut [Complex<f32>]) {
+    fn tracked_bank(
+        &self,
+        timing: &ChipTiming,
+        factor: Complex<f32>,
+        symbol: usize,
+        out: &mut [Complex<f32>],
+    ) {
         let Some(acquisition) = self.acquisition else {
             out.fill(Complex::new(0.0, 0.0));
             return;
@@ -111,18 +125,18 @@ impl CckDemod {
         self.params
             .shaper
             .block_at(&self.filtered, origin, symbol * CHIPS, &mut chips);
-        self.params.codebook.correlate(&chips, out);
-        for slot in out.iter_mut() {
-            *slot = acquisition.anchor.correct(symbol, *slot);
+        for chip in &mut chips {
+            *chip *= factor;
         }
+        self.params.codebook.correlate(&chips, out);
     }
 
     fn steer(&self, timing: &mut ChipTiming, label: u32, symbol: usize) {
         let Some(acquisition) = self.acquisition else {
             return;
         };
-        let mut word = [Complex::new(0.0, 0.0); CHIPS];
-        self.params.codebook.chips(label, symbol, &mut word);
+        let words = self.params.codebook.words();
+        let word = &words[(label >> 2) as usize % words.len()];
         let energy = |offset: f64| {
             let mut chips = [Complex::new(0.0, 0.0); CHIPS];
             self.params.shaper.block_at(
@@ -131,12 +145,13 @@ impl CckDemod {
                 symbol * CHIPS,
                 &mut chips,
             );
-            chips
-                .iter()
-                .zip(&word)
-                .map(|(&y, &w)| y * w.conj())
-                .sum::<Complex<f32>>()
-                .norm_sqr()
+            let mut re = 0.0f32;
+            let mut im = 0.0f32;
+            for (&y, &w) in chips.iter().zip(word) {
+                re += y.re * w.re + y.im * w.im;
+                im += y.im * w.re - y.re * w.im;
+            }
+            re * re + im * im
         };
         timing.update(energy(timing.early()), energy(timing.late()));
     }
@@ -160,9 +175,9 @@ impl CckDemod {
     }
 
     pub fn demodulate(&self, preamble_symbols: usize, symbols: usize, out: &mut Vec<u32>) {
-        if self.acquisition.is_none() {
+        let Some(acquisition) = self.acquisition else {
             return;
-        }
+        };
         let mut bank = [Complex::new(0.0, 0.0); MAX_WORDS];
         let bank = &mut bank[..self.params.codebook.words().len()];
         let mut tracker = PhaseTracker::new();
@@ -173,8 +188,8 @@ impl CckDemod {
             if !self.holds(&timing, index) {
                 return;
             }
-            self.tracked_bank(&timing, index, bank);
-            tracker.derotate(bank);
+            let factor = acquisition.anchor.factor(index) * tracker.turn();
+            self.tracked_bank(&timing, factor, index, bank);
             let label = self.params.codebook.decide(bank, index);
             tracker.follow(bank, label, &self.params.codebook, index);
             self.steer(&mut timing, label, index);
@@ -200,8 +215,8 @@ impl CckDemod {
             if !self.holds(&timing, index) {
                 return;
             }
-            self.tracked_bank(&timing, index, bank);
-            tracker.derotate(bank);
+            let factor = acquisition.anchor.factor(index) * tracker.turn();
+            self.tracked_bank(&timing, factor, index, bank);
             self.params
                 .codebook
                 .llrs(bank, index, noise_var, symbol_llrs);

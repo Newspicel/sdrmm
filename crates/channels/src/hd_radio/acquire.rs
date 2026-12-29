@@ -129,18 +129,159 @@ impl Acquire {
     }
 
     fn fold(&mut self, from: usize, increment: Complex<f32>) {
-        for (offset, &raw) in self.window[from..from + SYMBOL].iter().enumerate() {
-            let sample = self.phase * raw;
-            if offset < CP {
-                self.folded[offset] = sample * self.shape[offset];
-            } else if offset < FFT {
-                self.folded[offset] = sample;
-            } else {
-                self.folded[offset - FFT] += sample * self.shape[offset];
-            }
-            self.phase *= increment;
+        #[cfg(target_arch = "aarch64")]
+        {
+            self.fold_neon(from, increment);
         }
-        self.phase /= self.phase.norm();
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            for (offset, &raw) in self.window[from..from + SYMBOL].iter().enumerate() {
+                let sample = self.phase * raw;
+                if offset < CP {
+                    self.folded[offset] = sample * self.shape[offset];
+                } else if offset < FFT {
+                    self.folded[offset] = sample;
+                } else {
+                    self.folded[offset - FFT] += sample * self.shape[offset];
+                }
+                self.phase *= increment;
+            }
+            self.phase /= self.phase.norm();
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn fold_neon(&mut self, from: usize, increment: Complex<f32>) {
+        use std::arch::aarch64::{
+            float32x4x2_t, vaddq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vgetq_lane_f32, vld1q_f32,
+            vld2q_f32, vmulq_f32, vst2q_f32,
+        };
+        let src = &self.window[from..from + SYMBOL];
+        let step2 = increment * increment;
+        let step4 = step2 * step2;
+        let lanes = [
+            self.phase,
+            self.phase * increment,
+            self.phase * step2,
+            self.phase * step2 * increment,
+        ];
+        let init_re = [lanes[0].re, lanes[1].re, lanes[2].re, lanes[3].re];
+        let init_im = [lanes[0].im, lanes[1].im, lanes[2].im, lanes[3].im];
+        let sp = src.as_ptr().cast::<f32>();
+        let sh = self.shape.as_ptr();
+        let fp = self.folded.as_mut_ptr().cast::<f32>();
+        let mut p_re;
+        let mut p_im;
+        unsafe {
+            p_re = vld1q_f32(init_re.as_ptr());
+            p_im = vld1q_f32(init_im.as_ptr());
+            let s4_re = vdupq_n_f32(step4.re);
+            let s4_im = vdupq_n_f32(step4.im);
+
+            let cp4 = CP & !3;
+            let mut offset = 0;
+            while offset < cp4 {
+                let z = vld2q_f32(sp.add(2 * offset));
+                let w = vld1q_f32(sh.add(offset));
+                let re = vmulq_f32(vfmsq_f32(vmulq_f32(z.0, p_re), z.1, p_im), w);
+                let im = vmulq_f32(vfmaq_f32(vmulq_f32(z.0, p_im), z.1, p_re), w);
+                vst2q_f32(fp.add(2 * offset), float32x4x2_t(re, im));
+                let nr = vfmsq_f32(vmulq_f32(p_re, s4_re), p_im, s4_im);
+                let ni = vfmaq_f32(vmulq_f32(p_re, s4_im), p_im, s4_re);
+                p_re = nr;
+                p_im = ni;
+                offset += 4;
+            }
+            let mut phase = Complex::new(vgetq_lane_f32::<0>(p_re), vgetq_lane_f32::<0>(p_im));
+            while offset < CP {
+                self.folded[offset] = phase * src[offset] * self.shape[offset];
+                phase *= increment;
+                offset += 1;
+            }
+
+            let mid_lanes = [
+                phase,
+                phase * increment,
+                phase * step2,
+                phase * step2 * increment,
+            ];
+            let m_re = [
+                mid_lanes[0].re,
+                mid_lanes[1].re,
+                mid_lanes[2].re,
+                mid_lanes[3].re,
+            ];
+            let m_im = [
+                mid_lanes[0].im,
+                mid_lanes[1].im,
+                mid_lanes[2].im,
+                mid_lanes[3].im,
+            ];
+            p_re = vld1q_f32(m_re.as_ptr());
+            p_im = vld1q_f32(m_im.as_ptr());
+            while offset + 4 <= FFT {
+                let z = vld2q_f32(sp.add(2 * offset));
+                let re = vfmsq_f32(vmulq_f32(z.0, p_re), z.1, p_im);
+                let im = vfmaq_f32(vmulq_f32(z.0, p_im), z.1, p_re);
+                vst2q_f32(fp.add(2 * offset), float32x4x2_t(re, im));
+                let nr = vfmsq_f32(vmulq_f32(p_re, s4_re), p_im, s4_im);
+                let ni = vfmaq_f32(vmulq_f32(p_re, s4_im), p_im, s4_re);
+                p_re = nr;
+                p_im = ni;
+                offset += 4;
+            }
+            phase = Complex::new(vgetq_lane_f32::<0>(p_re), vgetq_lane_f32::<0>(p_im));
+            while offset < FFT {
+                self.folded[offset] = phase * src[offset];
+                phase *= increment;
+                offset += 1;
+            }
+
+            let tail_lanes = [
+                phase,
+                phase * increment,
+                phase * step2,
+                phase * step2 * increment,
+            ];
+            let t_re = [
+                tail_lanes[0].re,
+                tail_lanes[1].re,
+                tail_lanes[2].re,
+                tail_lanes[3].re,
+            ];
+            let t_im = [
+                tail_lanes[0].im,
+                tail_lanes[1].im,
+                tail_lanes[2].im,
+                tail_lanes[3].im,
+            ];
+            p_re = vld1q_f32(t_re.as_ptr());
+            p_im = vld1q_f32(t_im.as_ptr());
+            while offset + 4 <= SYMBOL {
+                let z = vld2q_f32(sp.add(2 * offset));
+                let w = vld1q_f32(sh.add(offset));
+                let re = vmulq_f32(vfmsq_f32(vmulq_f32(z.0, p_re), z.1, p_im), w);
+                let im = vmulq_f32(vfmaq_f32(vmulq_f32(z.0, p_im), z.1, p_re), w);
+                let dst = fp.add(2 * (offset - FFT));
+                let cur = vld2q_f32(dst);
+                vst2q_f32(
+                    dst,
+                    float32x4x2_t(vaddq_f32(cur.0, re), vaddq_f32(cur.1, im)),
+                );
+                let nr = vfmsq_f32(vmulq_f32(p_re, s4_re), p_im, s4_im);
+                let ni = vfmaq_f32(vmulq_f32(p_re, s4_im), p_im, s4_re);
+                p_re = nr;
+                p_im = ni;
+                offset += 4;
+            }
+            phase = Complex::new(vgetq_lane_f32::<0>(p_re), vgetq_lane_f32::<0>(p_im));
+            while offset < SYMBOL {
+                self.folded[offset - FFT] += phase * src[offset] * self.shape[offset];
+                phase *= increment;
+                offset += 1;
+            }
+            self.phase = phase / phase.norm();
+        }
     }
 
     /// The block start the cyclic prefixes agree on, and the frequency their phase shows.
@@ -148,11 +289,9 @@ impl Acquire {
         self.filter();
         self.sums.fill(Complex::default());
         for symbol in 0..BLOCK {
-            let heads = &self.filtered[symbol * SYMBOL..];
-            let tails = &heads[FFT..];
-            for ((sum, head), tail) in self.sums[..SYMBOL].iter_mut().zip(heads).zip(tails) {
-                *sum += head * tail.conj();
-            }
+            let heads = &self.filtered[symbol * SYMBOL..symbol * SYMBOL + SYMBOL];
+            let tails = &self.filtered[symbol * SYMBOL + FFT..symbol * SYMBOL + FFT + SYMBOL];
+            add_conj_products(&mut self.sums[..SYMBOL], heads, tails);
         }
         self.sums.copy_within(..CP - 1, SYMBOL);
         self.prefix.reset();
@@ -178,6 +317,39 @@ impl Acquire {
     fn filter(&mut self) {
         self.sidebands.reset();
         self.sidebands.process(&self.window, &mut self.filtered);
+    }
+}
+
+fn add_conj_products(sums: &mut [Complex<f32>], heads: &[Complex<f32>], tails: &[Complex<f32>]) {
+    let len = sums.len().min(heads.len()).min(tails.len());
+    #[cfg(target_arch = "aarch64")]
+    let i = {
+        use std::arch::aarch64::{float32x4x2_t, vfmaq_f32, vfmsq_f32, vld2q_f32, vst2q_f32};
+        let mut i = 0usize;
+        let sp = sums.as_mut_ptr().cast::<f32>();
+        let hp = heads.as_ptr().cast::<f32>();
+        let tp = tails.as_ptr().cast::<f32>();
+        unsafe {
+            while i + 4 <= len {
+                let s = vld2q_f32(sp.add(2 * i));
+                let h = vld2q_f32(hp.add(2 * i));
+                let t = vld2q_f32(tp.add(2 * i));
+                let re = vfmaq_f32(vfmaq_f32(s.0, h.0, t.0), h.1, t.1);
+                let im = vfmsq_f32(vfmaq_f32(s.1, h.1, t.0), h.0, t.1);
+                vst2q_f32(sp.add(2 * i), float32x4x2_t(re, im));
+                i += 4;
+            }
+        }
+        i
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let i = 0usize;
+    for ((sum, head), tail) in sums[i..len]
+        .iter_mut()
+        .zip(&heads[i..len])
+        .zip(&tails[i..len])
+    {
+        *sum += head * tail.conj();
     }
 }
 

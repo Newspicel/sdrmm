@@ -172,8 +172,33 @@ impl ChipShaper {
         first_chip: usize,
         out: &mut [Complex<f32>],
     ) {
+        if out.is_empty() {
+            return;
+        }
+        let start = origin + (first_chip * self.sps) as f64;
+        if start.is_finite() && start >= 1.0 {
+            let base = start.floor() as usize;
+            let last = base + (out.len() - 1) * self.sps;
+            if last + 2 < filtered.len() {
+                let mu = (start - base as f64) as f32;
+                let w = farrow_weights(mu);
+                let mut at = base;
+                for slot in out.iter_mut() {
+                    let s0 = filtered[at - 1];
+                    let s1 = filtered[at];
+                    let s2 = filtered[at + 1];
+                    let s3 = filtered[at + 2];
+                    *slot = Complex::new(
+                        s0.re * w[0] + s1.re * w[1] + s2.re * w[2] + s3.re * w[3],
+                        s0.im * w[0] + s1.im * w[1] + s2.im * w[2] + s3.im * w[3],
+                    );
+                    at += self.sps;
+                }
+                return;
+            }
+        }
         for (c, slot) in out.iter_mut().enumerate() {
-            *slot = sample_at(filtered, origin + ((first_chip + c) * self.sps) as f64);
+            *slot = sample_at(filtered, start + (c * self.sps) as f64);
         }
     }
 
@@ -246,6 +271,19 @@ fn convolve_interior(wave: &[Complex<f32>], rev_taps: &[f32], out: &mut [Complex
     }
 }
 
+#[inline(always)]
+fn farrow_weights(mu: f32) -> [f32; 4] {
+    let m1 = mu - 1.0;
+    let m2 = mu - 2.0;
+    let p1 = mu + 1.0;
+    [
+        -mu * m1 * m2 * (1.0 / 6.0),
+        p1 * m1 * m2 * 0.5,
+        -p1 * mu * m2 * 0.5,
+        p1 * mu * m1 * (1.0 / 6.0),
+    ]
+}
+
 #[must_use]
 pub fn find_burst(
     shaper: &ChipShaper,
@@ -258,13 +296,103 @@ pub fn find_burst(
         return None;
     }
     let mut best = (0usize, f64::NEG_INFINITY);
-    for origin in 0..search {
+    let mut origin = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let full_groups = known.len() / group_chips;
+        let sps = shaper.sps();
+        let span = (full_groups * group_chips - 1) * sps;
+        if filtered.len() > span + 7 {
+            let safe_end = search.min(filtered.len() - span - 7);
+            let real_only = known[..full_groups * group_chips]
+                .iter()
+                .all(|w| w.im == 0.0);
+            while origin + 8 <= safe_end {
+                let scores = correlate_8_neon(
+                    filtered,
+                    &known[..full_groups * group_chips],
+                    origin,
+                    group_chips,
+                    sps,
+                    real_only,
+                );
+                for (k, &score) in scores.iter().enumerate() {
+                    if score > best.1 {
+                        best = (origin + k, score);
+                    }
+                }
+                origin += 8;
+            }
+        }
+    }
+
+    while origin < search {
         let score = shaper.correlate(filtered, known, origin, group_chips);
         if score > best.1 {
             best = (origin, score);
         }
+        origin += 1;
     }
     best.1.is_finite().then_some(best.0)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn correlate_8_neon(
+    filtered: &[Complex<f32>],
+    known: &[Complex<f32>],
+    origin: usize,
+    group_chips: usize,
+    sps: usize,
+    real_only: bool,
+) -> [f64; 8] {
+    use std::arch::aarch64::{
+        vaddq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld2q_f32, vmulq_f32, vsqrtq_f32, vst1q_f32,
+    };
+    let mut total = [0.0f64; 8];
+    let fp = filtered.as_ptr().cast::<f32>();
+    unsafe {
+        for (g, group) in known.chunks_exact(group_chips).enumerate() {
+            let mut at = origin + g * group_chips * sps;
+            let mut re0 = vdupq_n_f32(0.0);
+            let mut im0 = vdupq_n_f32(0.0);
+            let mut re1 = vdupq_n_f32(0.0);
+            let mut im1 = vdupq_n_f32(0.0);
+            if real_only {
+                for &w in group {
+                    let wr = vdupq_n_f32(w.re);
+                    let y0 = vld2q_f32(fp.add(2 * at));
+                    let y1 = vld2q_f32(fp.add(2 * (at + 4)));
+                    at += sps;
+                    re0 = vfmaq_f32(re0, y0.0, wr);
+                    im0 = vfmaq_f32(im0, y0.1, wr);
+                    re1 = vfmaq_f32(re1, y1.0, wr);
+                    im1 = vfmaq_f32(im1, y1.1, wr);
+                }
+            } else {
+                for &w in group {
+                    let wr = vdupq_n_f32(w.re);
+                    let wi = vdupq_n_f32(w.im);
+                    let y0 = vld2q_f32(fp.add(2 * at));
+                    let y1 = vld2q_f32(fp.add(2 * (at + 4)));
+                    at += sps;
+                    re0 = vfmaq_f32(vfmaq_f32(re0, y0.0, wr), y0.1, wi);
+                    im0 = vfmsq_f32(vfmaq_f32(im0, y0.1, wr), y0.0, wi);
+                    re1 = vfmaq_f32(vfmaq_f32(re1, y1.0, wr), y1.1, wi);
+                    im1 = vfmsq_f32(vfmaq_f32(im1, y1.1, wr), y1.0, wi);
+                }
+            }
+            let mag0 = vsqrtq_f32(vaddq_f32(vmulq_f32(re0, re0), vmulq_f32(im0, im0)));
+            let mag1 = vsqrtq_f32(vaddq_f32(vmulq_f32(re1, re1), vmulq_f32(im1, im1)));
+            let mut m = [0.0f32; 8];
+            vst1q_f32(m.as_mut_ptr(), mag0);
+            vst1q_f32(m.as_mut_ptr().add(4), mag1);
+            for k in 0..8 {
+                total[k] += f64::from(m[k]);
+            }
+        }
+    }
+    total
 }
 
 #[cfg(test)]

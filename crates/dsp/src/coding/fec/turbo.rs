@@ -203,35 +203,97 @@ fn half(
     forward: &mut [Metrics],
     extrinsic: &mut [f32],
 ) {
-    let mut metrics = [UNREACHED; STATES];
-    metrics[0] = 0.0;
+    let mut m = [UNREACHED; STATES];
+    m[0] = 0.0;
     for (i, &p) in parity.iter().enumerate() {
-        forward[i] = metrics;
-        let u = input(i);
-        let mut next = [UNREACHED; STATES];
-        for (state, &metric) in metrics.iter().enumerate() {
-            for bit in 0..2 {
-                let (to, coded) = step(state, bit);
-                next[to] = next[to].max(metric + branch(bit, u) + branch(coded, p));
-            }
-        }
-        metrics = level(next);
+        forward[i] = m;
+        let hu = 0.5 * input(i);
+        let hp = 0.5 * p;
+        let s = hu + hp;
+        let d = hu - hp;
+        let next = [
+            (m[0] - s).max(m[4] + s),
+            (m[4] - s).max(m[0] + s),
+            (m[1] - d).max(m[5] + d),
+            (m[5] - d).max(m[1] + d),
+            (m[6] - d).max(m[2] + d),
+            (m[2] - d).max(m[6] + d),
+            (m[7] - s).max(m[3] + s),
+            (m[3] - s).max(m[7] + s),
+        ];
+        m = level(next);
     }
-    let mut backward = tail_metrics(tail);
+    let mut b = tail_metrics(tail);
     for (i, &p) in parity.iter().enumerate().rev() {
-        let u = input(i);
-        let mut best = [UNREACHED; 2];
-        let mut previous = [UNREACHED; STATES];
-        for (state, &metric) in forward[i].iter().enumerate() {
-            for (bit, best) in best.iter_mut().enumerate() {
-                let (to, coded) = step(state, bit);
-                let onward = backward[to] + branch(coded, p);
-                *best = best.max(metric + onward);
-                previous[state] = previous[state].max(onward + branch(bit, u));
-            }
+        let hu = 0.5 * input(i);
+        let hp = 0.5 * p;
+        let f = forward[i];
+        let o0 = [
+            b[0] - hp,
+            b[2] + hp,
+            b[5] + hp,
+            b[7] - hp,
+            b[1] - hp,
+            b[3] + hp,
+            b[4] + hp,
+            b[6] - hp,
+        ];
+        let o1 = [
+            b[1] + hp,
+            b[3] - hp,
+            b[4] - hp,
+            b[6] + hp,
+            b[0] + hp,
+            b[2] - hp,
+            b[5] - hp,
+            b[7] + hp,
+        ];
+        let (best0, best1, prev) = backward_step(&f, &o0, &o1, hu);
+        extrinsic[i] = best1 - best0;
+        b = level(prev);
+    }
+}
+
+#[inline(always)]
+fn backward_step(f: &Metrics, o0: &Metrics, o1: &Metrics, hu: f32) -> (f32, f32, Metrics) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmaxvq_f32, vst1q_f32, vsubq_f32,
+        };
+        let mut prev = [0.0f32; STATES];
+        unsafe {
+            let vhu = vdupq_n_f32(hu);
+            let f0 = vld1q_f32(f.as_ptr());
+            let f1 = vld1q_f32(f.as_ptr().add(4));
+            let a0 = vld1q_f32(o0.as_ptr());
+            let a1 = vld1q_f32(o0.as_ptr().add(4));
+            let b0 = vld1q_f32(o1.as_ptr());
+            let b1 = vld1q_f32(o1.as_ptr().add(4));
+            let best0 = vmaxvq_f32(vmaxq_f32(vaddq_f32(f0, a0), vaddq_f32(f1, a1)));
+            let best1 = vmaxvq_f32(vmaxq_f32(vaddq_f32(f0, b0), vaddq_f32(f1, b1)));
+            vst1q_f32(
+                prev.as_mut_ptr(),
+                vmaxq_f32(vsubq_f32(a0, vhu), vaddq_f32(b0, vhu)),
+            );
+            vst1q_f32(
+                prev.as_mut_ptr().add(4),
+                vmaxq_f32(vsubq_f32(a1, vhu), vaddq_f32(b1, vhu)),
+            );
+            (best0, best1, prev)
         }
-        extrinsic[i] = best[1] - best[0];
-        backward = level(previous);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut best0 = UNREACHED;
+        let mut best1 = UNREACHED;
+        let mut prev = [0.0f32; STATES];
+        for s in 0..STATES {
+            best0 = best0.max(f[s] + o0[s]);
+            best1 = best1.max(f[s] + o1[s]);
+            prev[s] = (o0[s] - hu).max(o1[s] + hu);
+        }
+        (best0, best1, prev)
     }
 }
 
@@ -239,9 +301,28 @@ fn branch(bit: usize, soft: f32) -> f32 {
     if bit == 1 { 0.5 * soft } else { -0.5 * soft }
 }
 
+#[inline(always)]
 fn level(metrics: Metrics) -> Metrics {
-    let top = metrics.iter().copied().fold(f32::MIN, f32::max);
-    metrics.map(|metric| metric - top)
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vdupq_n_f32, vld1q_f32, vmaxq_f32, vmaxvq_f32, vst1q_f32, vsubq_f32,
+        };
+        let mut out = [0.0f32; STATES];
+        unsafe {
+            let v0 = vld1q_f32(metrics.as_ptr());
+            let v1 = vld1q_f32(metrics.as_ptr().add(4));
+            let top = vdupq_n_f32(vmaxvq_f32(vmaxq_f32(v0, v1)));
+            vst1q_f32(out.as_mut_ptr(), vsubq_f32(v0, top));
+            vst1q_f32(out.as_mut_ptr().add(4), vsubq_f32(v1, top));
+        }
+        out
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let top = metrics.iter().copied().fold(f32::MIN, f32::max);
+        metrics.map(|metric| metric - top)
+    }
 }
 
 fn tail_metrics(tail: &[(f32, f32); TAIL]) -> Metrics {

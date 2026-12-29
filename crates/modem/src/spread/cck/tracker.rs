@@ -20,11 +20,9 @@ impl PhaseTracker {
         }
     }
 
-    pub(super) fn derotate(&self, bank: &mut [Complex<f32>]) {
-        let turn = Complex::new((-self.phase).cos() as f32, (-self.phase).sin() as f32);
-        for slot in bank.iter_mut() {
-            *slot *= turn;
-        }
+    pub(super) fn turn(&self) -> Complex<f32> {
+        let (sin, cos) = (-self.phase).sin_cos();
+        Complex::new(cos as f32, sin as f32)
     }
 
     pub(super) fn follow(

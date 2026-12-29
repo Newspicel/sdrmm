@@ -20,6 +20,7 @@ const G1: u8 = 0b1_1001;
 const G2: u8 = 0b1_0111;
 
 /// Eight flags of 0 or 1 as one byte, the first lowest.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub(super) const fn pack_flags(flags: [u8; 8]) -> u8 {
     (u64::from_le_bytes(flags).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8
 }

@@ -35,21 +35,292 @@ impl ByteCoding {
     fn extend(self, pairs: &[[u8; 2]], out: &mut Vec<Sample>) {
         match self {
             Self::TwosComplement { full_scale } => {
-                let scale = full_scale.recip();
-                out.extend(pairs.iter().map(|&[i, q]| {
-                    Sample::new(twos_complement(i, scale), twos_complement(q, scale))
-                }));
+                extend_i8(pairs.as_flattened(), full_scale.recip(), out);
             }
             Self::OffsetBinary { offset, full_scale } => {
-                let scale = full_scale.recip();
-                out.extend(pairs.iter().map(|&[i, q]| {
-                    Sample::new(
-                        offset_binary(i, offset, scale),
-                        offset_binary(q, offset, scale),
-                    )
-                }));
+                extend_u8_offset(pairs.as_flattened(), offset, full_scale.recip(), out);
             }
         }
+    }
+}
+
+/// Appends interleaved signed 8-bit IQ pairs scaled by `scale` to `out`.
+pub fn extend_i8(bytes: &[u8], scale: f32, out: &mut Vec<Sample>) {
+    let pairs = bytes.len() / 2;
+    if pairs == 0 {
+        return;
+    }
+    let start = out.len();
+    out.reserve(pairs);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<Sample>();
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            vcvtq_f32_s32, vdupq_n_f32, vget_low_s8, vget_low_s16, vld1q_s8, vmovl_high_s8,
+            vmovl_high_s16, vmovl_s8, vmovl_s16, vmulq_f32, vst1q_f32,
+        };
+        let mut done = 0usize;
+        let n16 = pairs & !15;
+        let sp = bytes.as_ptr().cast::<i8>();
+        let dp = dst.cast::<f32>();
+        unsafe {
+            let vscale = vdupq_n_f32(scale);
+            while done < n16 {
+                let r0 = vld1q_s8(sp.add(2 * done));
+                let r1 = vld1q_s8(sp.add(2 * done + 16));
+                let a0 = vmovl_s8(vget_low_s8(r0));
+                let a1 = vmovl_high_s8(r0);
+                let b0 = vmovl_s8(vget_low_s8(r1));
+                let b1 = vmovl_high_s8(r1);
+                let p = dp.add(2 * done);
+                vst1q_f32(
+                    p,
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a0))), vscale),
+                );
+                vst1q_f32(
+                    p.add(4),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(a0)), vscale),
+                );
+                vst1q_f32(
+                    p.add(8),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(a1))), vscale),
+                );
+                vst1q_f32(
+                    p.add(12),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(a1)), vscale),
+                );
+                vst1q_f32(
+                    p.add(16),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(b0))), vscale),
+                );
+                vst1q_f32(
+                    p.add(20),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(b0)), vscale),
+                );
+                vst1q_f32(
+                    p.add(24),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(b1))), vscale),
+                );
+                vst1q_f32(
+                    p.add(28),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(b1)), vscale),
+                );
+                done += 16;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (offset, iq) in bytes[2 * done..].as_chunks::<2>().0.iter().enumerate() {
+        unsafe {
+            dst.add(done + offset).write(Sample::new(
+                twos_complement(iq[0], scale),
+                twos_complement(iq[1], scale),
+            ));
+        }
+    }
+    unsafe {
+        out.set_len(start + pairs);
+    }
+}
+
+/// Appends interleaved offset-binary 8-bit IQ pairs `(code - offset) * scale` to `out`.
+pub fn extend_u8_offset(bytes: &[u8], offset: f32, scale: f32, out: &mut Vec<Sample>) {
+    let (pairs, _) = bytes.as_chunks::<2>();
+    out.extend(pairs.iter().map(|&[i, q]| {
+        Sample::new(
+            offset_binary(i, offset, scale),
+            offset_binary(q, offset, scale),
+        )
+    }));
+}
+
+/// Appends interleaved little-endian signed 16-bit IQ pairs scaled by `scale` to `out`.
+pub fn extend_i16_le(bytes: &[u8], scale: f32, out: &mut Vec<Sample>) {
+    let pairs = bytes.len() / 4;
+    if pairs == 0 {
+        return;
+    }
+    let start = out.len();
+    out.reserve(pairs);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<Sample>();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[expect(clippy::cast_ptr_alignment, reason = "NEON loads take any alignment")]
+    let done = {
+        use std::arch::aarch64::{
+            vcvtq_f32_s32, vdupq_n_f32, vget_low_s16, vld1q_s16, vmovl_high_s16, vmovl_s16,
+            vmulq_f32, vst1q_f32,
+        };
+        let mut done = 0usize;
+        let n8 = pairs & !7;
+        let sp = bytes.as_ptr();
+        let dp = dst.cast::<f32>();
+        unsafe {
+            let vscale = vdupq_n_f32(scale);
+            while done < n8 {
+                let r0 = vld1q_s16(sp.add(4 * done).cast::<i16>());
+                let r1 = vld1q_s16(sp.add(4 * done + 16).cast::<i16>());
+                let p = dp.add(2 * done);
+                vst1q_f32(
+                    p,
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(r0))), vscale),
+                );
+                vst1q_f32(
+                    p.add(4),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(r0)), vscale),
+                );
+                vst1q_f32(
+                    p.add(8),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(r1))), vscale),
+                );
+                vst1q_f32(
+                    p.add(12),
+                    vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(r1)), vscale),
+                );
+                done += 8;
+            }
+        }
+        done
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    let done = 0usize;
+
+    for (offset, iq) in bytes[4 * done..].as_chunks::<4>().0.iter().enumerate() {
+        unsafe {
+            dst.add(done + offset).write(Sample::new(
+                f32::from(i16::from_le_bytes([iq[0], iq[1]])) * scale,
+                f32::from(i16::from_le_bytes([iq[2], iq[3]])) * scale,
+            ));
+        }
+    }
+    unsafe {
+        out.set_len(start + pairs);
+    }
+}
+
+/// Appends planar signed 16-bit I/Q slices scaled by `scale` as complex samples to `out`.
+pub fn extend_i16_planar(xi: &[i16], xq: &[i16], scale: f32, out: &mut Vec<Sample>) {
+    let pairs = xi.len().min(xq.len());
+    if pairs == 0 {
+        return;
+    }
+    let start = out.len();
+    out.reserve(pairs);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<Sample>();
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vcvtq_f32_s32, vdupq_n_f32, vget_low_s16, vld1q_s16, vmovl_high_s16,
+            vmovl_s16, vmulq_f32, vst2q_f32,
+        };
+        let mut done = 0usize;
+        let n8 = pairs & !7;
+        let ip = xi.as_ptr();
+        let qp = xq.as_ptr();
+        let dp = dst.cast::<f32>();
+        unsafe {
+            let vscale = vdupq_n_f32(scale);
+            while done < n8 {
+                let vi = vld1q_s16(ip.add(done));
+                let vq = vld1q_s16(qp.add(done));
+                let i0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(vi))), vscale);
+                let q0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(vq))), vscale);
+                let i1 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(vi)), vscale);
+                let q1 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(vq)), vscale);
+                vst2q_f32(dp.add(2 * done), float32x4x2_t(i0, q0));
+                vst2q_f32(dp.add(2 * (done + 4)), float32x4x2_t(i1, q1));
+                done += 8;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (offset, (&i, &q)) in xi[done..pairs].iter().zip(&xq[done..pairs]).enumerate() {
+        unsafe {
+            dst.add(done + offset)
+                .write(Sample::new(f32::from(i) * scale, f32::from(q) * scale));
+        }
+    }
+    unsafe {
+        out.set_len(start + pairs);
+    }
+}
+
+/// Appends masked little-endian unsigned 16-bit real ADC codes `(word & mask - offset) * scale`.
+pub fn extend_masked_u16_real_le(
+    bytes: &[u8],
+    mask: u16,
+    offset: f32,
+    scale: f32,
+    out: &mut Vec<f32>,
+) {
+    let count = bytes.len() / 2;
+    if count == 0 {
+        return;
+    }
+    let start = out.len();
+    out.reserve(count);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[expect(clippy::cast_ptr_alignment, reason = "NEON loads take any alignment")]
+    let done = {
+        use std::arch::aarch64::{
+            vandq_u16, vcvtq_f32_u32, vdupq_n_f32, vdupq_n_u16, vget_low_u16, vld1q_u16,
+            vmovl_high_u16, vmovl_u16, vmulq_f32, vst1q_f32, vsubq_f32,
+        };
+        let mut done = 0usize;
+        let n16 = count & !15;
+        let sp = bytes.as_ptr();
+        unsafe {
+            let vmask = vdupq_n_u16(mask);
+            let voff = vdupq_n_f32(offset);
+            let vscale = vdupq_n_f32(scale);
+            while done < n16 {
+                let r0 = vandq_u16(vld1q_u16(sp.add(2 * done).cast::<u16>()), vmask);
+                let r1 = vandq_u16(vld1q_u16(sp.add(2 * done + 16).cast::<u16>()), vmask);
+                vst1q_f32(
+                    dst.add(done),
+                    vmulq_f32(
+                        vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(r0))), voff),
+                        vscale,
+                    ),
+                );
+                vst1q_f32(
+                    dst.add(done + 4),
+                    vmulq_f32(vsubq_f32(vcvtq_f32_u32(vmovl_high_u16(r0)), voff), vscale),
+                );
+                vst1q_f32(
+                    dst.add(done + 8),
+                    vmulq_f32(
+                        vsubq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(r1))), voff),
+                        vscale,
+                    ),
+                );
+                vst1q_f32(
+                    dst.add(done + 12),
+                    vmulq_f32(vsubq_f32(vcvtq_f32_u32(vmovl_high_u16(r1)), voff), vscale),
+                );
+                done += 16;
+            }
+        }
+        done
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    let done = 0usize;
+
+    for (offset_i, pair) in bytes[2 * done..].as_chunks::<2>().0.iter().enumerate() {
+        let word = u16::from_le_bytes([pair[0], pair[1]]) & mask;
+        unsafe {
+            dst.add(done + offset_i)
+                .write((f32::from(word) - offset) * scale);
+        }
+    }
+    unsafe {
+        out.set_len(start + count);
     }
 }
 
@@ -286,6 +557,51 @@ mod tests {
             converter.convert(&[3, 4]).as_ptr(),
             address,
             "conversion must not allocate per block"
+        );
+    }
+
+    #[test]
+    fn i16_and_u12_converters_match_scalar_bit_for_bit() {
+        let scale = 1.0 / 32_768.0;
+        let samples_i16: Vec<i16> = (0..67)
+            .map(|n| ((n * 1973) as i16).wrapping_sub(15_000))
+            .collect();
+        let bytes: Vec<u8> = samples_i16.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut got = Vec::new();
+        extend_i16_le(&bytes, scale, &mut got);
+        let want: Vec<Sample> = samples_i16
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|iq| Sample::new(f32::from(iq[0]) * scale, f32::from(iq[1]) * scale))
+            .collect();
+        assert_eq!(bits(&got), bits(&want));
+
+        let xi: Vec<i16> = (0..37).map(|n| (n * 911 - 12_000) as i16).collect();
+        let xq: Vec<i16> = (0..37).map(|n| (17_000 - n * 733) as i16).collect();
+        let mut got_planar = Vec::new();
+        extend_i16_planar(&xi, &xq, scale, &mut got_planar);
+        let want_planar: Vec<Sample> = xi
+            .iter()
+            .zip(&xq)
+            .map(|(&i, &q)| Sample::new(f32::from(i) * scale, f32::from(q) * scale))
+            .collect();
+        assert_eq!(bits(&got_planar), bits(&want_planar));
+
+        let u12_bytes: Vec<u8> = (0..39u16)
+            .flat_map(|n| ((n * 317) | 0xa000).to_le_bytes())
+            .collect();
+        let mut got_real = Vec::new();
+        extend_masked_u16_real_le(&u12_bytes, 0x0fff, 2048.0, 1.0 / 2048.0, &mut got_real);
+        let want_real: Vec<f32> = u12_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| (f32::from(u16::from_le_bytes([p[0], p[1]]) & 0x0fff) - 2048.0) / 2048.0)
+            .collect();
+        assert_eq!(
+            got_real.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            want_real.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
 }

@@ -107,12 +107,28 @@ impl PhaseAnchor {
     }
 
     #[must_use]
+    pub fn factor(&self, index: usize) -> Complex<f32> {
+        if self.freq_cycles_per_symbol == 0.0 {
+            return narrow(Complex::new(1.0, 0.0) / self.gain);
+        }
+        let theta = -TAU * self.freq_cycles_per_symbol * index as f64;
+        narrow(Complex::from_polar(1.0, theta) / self.gain)
+    }
+
+    #[must_use]
     pub fn correct(&self, index: usize, y: Complex<f32>) -> Complex<f32> {
         let theta = -TAU * self.freq_cycles_per_symbol * index as f64;
         narrow(widen(y) * Complex::from_polar(1.0, theta) / self.gain)
     }
 
     pub fn correct_block(&self, first_index: usize, symbols: &mut [Complex<f32>]) {
+        if self.freq_cycles_per_symbol == 0.0 {
+            let scale = Complex::new(1.0, 0.0) / self.gain;
+            for s in symbols.iter_mut() {
+                *s = narrow(widen(*s) * scale);
+            }
+            return;
+        }
         for (k, s) in symbols.iter_mut().enumerate() {
             *s = self.correct(first_index + k, *s);
         }

@@ -32,6 +32,12 @@ impl Cholesky {
         self.order
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[must_use]
+    pub(crate) fn lower(&self) -> Option<&[Complex<f32>]> {
+        self.factored.then_some(&self.l[..self.order * self.order])
+    }
+
     pub fn factor(&mut self, matrix: &[Complex<f32>]) -> Result<(), LinalgError> {
         let n = matrix.len().isqrt();
         if n * n != matrix.len() {

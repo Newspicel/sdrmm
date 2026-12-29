@@ -16,6 +16,9 @@ pub struct SteeringGrid {
     elevations: usize,
     freq_hz: f64,
     vectors: Vec<Complex<f32>>,
+    planar_re: Vec<f32>,
+    planar_im: Vec<f32>,
+    norms: Vec<f32>,
 }
 
 impl SteeringGrid {
@@ -33,6 +36,9 @@ impl SteeringGrid {
             elevations,
             freq_hz,
             vectors: vec![Complex::new(0.0, 0.0); points * elements],
+            planar_re: vec![0.0; points * elements],
+            planar_im: vec![0.0; points * elements],
+            norms: vec![0.0; points],
         };
         grid.rebuild(manifold, freq_hz)?;
         Ok(grid)
@@ -47,13 +53,18 @@ impl SteeringGrid {
         }
         self.freq_hz = freq_hz;
         let n = self.elements;
-        for point in 0..self.points() {
+        let points = self.points();
+        for point in 0..points {
             let direction = self.direction(point);
-            manifold.steer(
-                freq_hz,
-                direction,
-                &mut self.vectors[point * n..(point + 1) * n],
-            );
+            let slot = &mut self.vectors[point * n..(point + 1) * n];
+            manifold.steer(freq_hz, direction, slot);
+            let mut norm = 0.0f32;
+            for (elem, &v) in slot.iter().enumerate() {
+                self.planar_re[elem * points + point] = v.re;
+                self.planar_im[elem * points + point] = v.im;
+                norm += v.norm_sqr();
+            }
+            self.norms[point] = norm;
         }
         Ok(())
     }
@@ -138,6 +149,26 @@ impl SteeringGrid {
     #[must_use]
     pub fn vector(&self, point: usize) -> &[Complex<f32>] {
         &self.vectors[point * self.elements..(point + 1) * self.elements]
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[must_use]
+    pub(crate) fn element_re(&self, element: usize) -> &[f32] {
+        let points = self.points();
+        &self.planar_re[element * points..(element + 1) * points]
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[must_use]
+    pub(crate) fn element_im(&self, element: usize) -> &[f32] {
+        let points = self.points();
+        &self.planar_im[element * points..(element + 1) * points]
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[must_use]
+    pub(crate) fn norms(&self) -> &[f32] {
+        &self.norms
     }
 }
 

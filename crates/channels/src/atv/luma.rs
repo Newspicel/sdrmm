@@ -104,6 +104,32 @@ const BLUR_BLOCK: usize = 16;
 /// `BLUR_BLOCK` neighbouring outputs, held in registers while every tap passes over them.
 #[inline(always)]
 fn blur_block(row: &[f32], x: &[f32]) -> [f32; BLUR_BLOCK] {
+    #[cfg(target_arch = "aarch64")]
+    if x.len() >= row.len() + BLUR_BLOCK - 1 {
+        use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32, vst1q_f32};
+        let mut out = [0.0f32; BLUR_BLOCK];
+        let xp = x.as_ptr();
+        unsafe {
+            let mut s0 = vdupq_n_f32(0.0);
+            let mut s1 = vdupq_n_f32(0.0);
+            let mut s2 = vdupq_n_f32(0.0);
+            let mut s3 = vdupq_n_f32(0.0);
+            for (j, &tap) in row.iter().enumerate() {
+                let t = vdupq_n_f32(tap);
+                let p = xp.add(j);
+                s0 = vfmaq_f32(s0, vld1q_f32(p), t);
+                s1 = vfmaq_f32(s1, vld1q_f32(p.add(4)), t);
+                s2 = vfmaq_f32(s2, vld1q_f32(p.add(8)), t);
+                s3 = vfmaq_f32(s3, vld1q_f32(p.add(12)), t);
+            }
+            let dp = out.as_mut_ptr();
+            vst1q_f32(dp, s0);
+            vst1q_f32(dp.add(4), s1);
+            vst1q_f32(dp.add(8), s2);
+            vst1q_f32(dp.add(12), s3);
+        }
+        return out;
+    }
     let mut sums = [0.0f32; BLUR_BLOCK];
     for (j, &tap) in row.iter().enumerate() {
         let Some(window) = x.get(j..).and_then(<[f32]>::first_chunk::<BLUR_BLOCK>) else {

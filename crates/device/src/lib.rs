@@ -505,7 +505,10 @@ pub use capture::{
     SequenceGap, Sequenced, Stamped, StopHandle, StreamFailure, TimestampGap, drain_stream,
 };
 pub use clock::{init_clock, now_ns};
-pub use convert::{ByteCoding, ByteConverter, SampleConverter};
+pub use convert::{
+    ByteCoding, ByteConverter, SampleConverter, extend_i8, extend_i16_le, extend_i16_planar,
+    extend_masked_u16_real_le, extend_u8_offset,
+};
 pub use duplex::{DuplexState, TxTurn};
 pub use marks::{
     GapScope, LaneEvent, LaneMark, MARK_SLOTS, MarkPoster, UNKNOWN_ERROR, Uncertainty,

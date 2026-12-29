@@ -27,15 +27,7 @@ impl Coding {
 
     fn extend(self, bytes: &[u8], out: &mut Vec<Sample>) {
         match self.word {
-            Some(word) => {
-                let level = |low, high| word.level([low, high]) as f32 * self.scale;
-                let (pairs, _) = bytes.as_chunks::<4>();
-                out.extend(
-                    pairs
-                        .iter()
-                        .map(|&[i0, i1, q0, q1]| Sample::new(level(i0, i1), level(q0, q1))),
-                );
-            }
+            Some(word) => word.extend(bytes, self.scale, out),
             None => out.extend(bytes.chunks_exact(self.pair()).map(|iq| self.decode(iq))),
         }
     }
@@ -119,6 +111,63 @@ impl SignedWord {
 
     fn level(self, bytes: [u8; 2]) -> i32 {
         (u32::from(u16::from_le_bytes(bytes)) << self.lift).cast_signed() >> self.drop
+    }
+
+    fn extend(self, bytes: &[u8], scale: f32, out: &mut Vec<Sample>) {
+        let pairs = bytes.len() / 4;
+        if pairs == 0 {
+            return;
+        }
+        let start = out.len();
+        out.reserve(pairs);
+        let dst = out.spare_capacity_mut().as_mut_ptr().cast::<Sample>();
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        #[expect(clippy::cast_ptr_alignment, reason = "NEON loads take any alignment")]
+        let done = {
+            use std::arch::aarch64::{
+                vcvtq_f32_s32, vdupq_n_f32, vdupq_n_s32, vget_low_u16, vld1q_u16, vmovl_high_u16,
+                vmovl_u16, vmulq_f32, vreinterpretq_s32_u32, vshlq_s32, vst1q_f32,
+            };
+            let mut done = 0usize;
+            let n4 = pairs & !3;
+            let sp = bytes.as_ptr();
+            let dp = dst.cast::<f32>();
+            unsafe {
+                let vlift = vdupq_n_s32(self.lift as i32);
+                let vdrop = vdupq_n_s32(-(self.drop as i32));
+                let vscale = vdupq_n_f32(scale);
+                while done < n4 {
+                    let raw = vld1q_u16(sp.add(4 * done).cast::<u16>());
+                    let lo = vshlq_s32(
+                        vshlq_s32(vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(raw))), vlift),
+                        vdrop,
+                    );
+                    let hi = vshlq_s32(
+                        vshlq_s32(vreinterpretq_s32_u32(vmovl_high_u16(raw)), vlift),
+                        vdrop,
+                    );
+                    let p = dp.add(2 * done);
+                    vst1q_f32(p, vmulq_f32(vcvtq_f32_s32(lo), vscale));
+                    vst1q_f32(p.add(4), vmulq_f32(vcvtq_f32_s32(hi), vscale));
+                    done += 4;
+                }
+            }
+            done
+        };
+        #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+        let done = 0usize;
+
+        for (offset, iq) in bytes[4 * done..].as_chunks::<4>().0.iter().enumerate() {
+            unsafe {
+                dst.add(done + offset).write(Sample::new(
+                    self.level([iq[0], iq[1]]) as f32 * scale,
+                    self.level([iq[2], iq[3]]) as f32 * scale,
+                ));
+            }
+        }
+        unsafe {
+            out.set_len(start + pairs);
+        }
     }
 }
 

@@ -69,20 +69,11 @@ impl SampleConverter for SpyConverter {
         match format {
             IqFormat::Uint8 => {
                 let scale = scale(gain_db) / 128.0;
-                let level = |code: u8| (f32::from(code) - 128.0) * scale;
-                let (pairs, _) = bytes.as_chunks::<2>();
-                self.out
-                    .extend(pairs.iter().map(|&[i, q]| Complex::new(level(i), level(q))));
+                sdrmm_device::extend_u8_offset(bytes, 128.0, scale, &mut self.out);
             }
             IqFormat::Int16 => {
                 let scale = scale(gain_db) / 32_768.0;
-                let (pairs, _) = bytes.as_chunks::<4>();
-                self.out.extend(pairs.iter().map(|iq| {
-                    Complex::new(
-                        f32::from(i16::from_le_bytes([iq[0], iq[1]])) * scale,
-                        f32::from(i16::from_le_bytes([iq[2], iq[3]])) * scale,
-                    )
-                }));
+                sdrmm_device::extend_i16_le(bytes, scale, &mut self.out);
             }
             IqFormat::Float32 => {
                 let scale = scale(gain_db);

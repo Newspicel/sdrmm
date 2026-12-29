@@ -52,6 +52,58 @@ fn decode(quad: [u8; BYTES_PER_SAMPLE], scale: f32) -> Sample {
     Sample::new(f32::from(re) * scale, f32::from(im) * scale)
 }
 
+fn extend_swapped_i16(bytes: &[u8], scale: f32, out: &mut Vec<Sample>) {
+    let pairs = bytes.len() / BYTES_PER_SAMPLE;
+    if pairs == 0 {
+        return;
+    }
+    let start = out.len();
+    out.reserve(pairs);
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<Sample>();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[expect(clippy::cast_ptr_alignment, reason = "NEON loads take any alignment")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vcvtq_f32_s32, vdupq_n_f32, vget_low_s16, vld2q_s16, vmovl_high_s16,
+            vmovl_s16, vmulq_f32, vst2q_f32,
+        };
+        let mut done = 0usize;
+        let n8 = pairs & !7;
+        let sp = bytes.as_ptr();
+        let dp = dst.cast::<f32>();
+        unsafe {
+            let vscale = vdupq_n_f32(scale);
+            while done < n8 {
+                let raw = vld2q_s16(sp.add(4 * done).cast::<i16>());
+                let im0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(raw.0))), vscale);
+                let re0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(raw.1))), vscale);
+                let im1 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(raw.0)), vscale);
+                let re1 = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(raw.1)), vscale);
+                vst2q_f32(dp.add(2 * done), float32x4x2_t(re0, im0));
+                vst2q_f32(dp.add(2 * (done + 4)), float32x4x2_t(re1, im1));
+                done += 8;
+            }
+        }
+        done
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    let done = 0usize;
+
+    for (offset, quad) in bytes[4 * done..]
+        .as_chunks::<BYTES_PER_SAMPLE>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        unsafe {
+            dst.add(done + offset).write(decode(*quad, scale));
+        }
+    }
+    unsafe {
+        out.set_len(start + pairs);
+    }
+}
+
 impl SampleConverter for AirspyHfConverter {
     fn convert(&mut self, bytes: &[u8]) -> &[Sample] {
         self.out.clear();
@@ -68,8 +120,7 @@ impl SampleConverter for AirspyHfConverter {
             }
         }
         let (quads, remainder) = rest.as_chunks::<BYTES_PER_SAMPLE>();
-        self.out
-            .extend(quads.iter().map(|&quad| decode(quad, scale)));
+        extend_swapped_i16(quads.as_flattened(), scale, &mut self.out);
         self.carry.extend_from_slice(remainder);
         &self.out
     }

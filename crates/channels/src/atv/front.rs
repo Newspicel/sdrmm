@@ -167,14 +167,8 @@ impl Detector {
     pub fn hold(&mut self, block: usize) {
         match self {
             Self::Synchronous(detector) => {
-                for rail in [
-                    &mut detector.re,
-                    &mut detector.im,
-                    &mut detector.even_out,
-                    &mut detector.odd_out,
-                ] {
-                    rail.reserve(block);
-                }
+                detector.re.reserve(block + AM_TAPS - 1);
+                detector.im.reserve(block + AM_TAPS - 1);
             }
             Self::Discriminator(fm) => fm.filtered.reserve(block + fm.delay.len()),
         }
@@ -219,11 +213,7 @@ impl CarrierLock {
         }
     }
 
-    fn derotate(&mut self, iq: &[Complex<f32>], re: &mut Vec<f32>, im: &mut Vec<f32>) {
-        re.clear();
-        im.clear();
-        re.resize(iq.len(), 0.0);
-        im.resize(iq.len(), 0.0);
+    fn derotate_into(&mut self, iq: &[Complex<f32>], re: &mut [f32], im: &mut [f32]) {
         let mut at = 0;
         while at < iq.len() {
             let take = (CARRIER_BLOCK - self.count).min(iq.len() - at);
@@ -249,33 +239,77 @@ impl CarrierLock {
             self.turn * step2,
             self.turn * step2 * self.step,
         ];
-        let mut sums = [Complex::new(0.0, 0.0); 4];
-        let (chunks, tail) = iq.as_chunks::<4>();
-        for (z, (r, i)) in chunks.iter().zip(
-            re.as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(im.as_chunks_mut::<4>().0.iter_mut()),
-        ) {
-            for lane in 0..4 {
-                let y = z[lane] * lanes[lane];
-                sums[lane] += y;
-                r[lane] = y.re;
-                i[lane] = y.im;
-                lanes[lane] *= step4;
+        #[cfg(target_arch = "aarch64")]
+        let (mut done, mut sum) = (0usize, Complex::new(0.0, 0.0));
+        #[cfg(target_arch = "aarch64")]
+        if iq.len() >= 4 {
+            use std::arch::aarch64::{
+                vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vgetq_lane_f32,
+                vld1q_f32, vld2q_f32, vmulq_f32, vst1q_f32,
+            };
+            let n4 = iq.len() & !3;
+            let init_re = [lanes[0].re, lanes[1].re, lanes[2].re, lanes[3].re];
+            let init_im = [lanes[0].im, lanes[1].im, lanes[2].im, lanes[3].im];
+            let iq_ptr = iq.as_ptr().cast::<f32>();
+            let re_ptr = re.as_mut_ptr();
+            let im_ptr = im.as_mut_ptr();
+            unsafe {
+                let mut l_re = vld1q_f32(init_re.as_ptr());
+                let mut l_im = vld1q_f32(init_im.as_ptr());
+                let s4_re = vdupq_n_f32(step4.re);
+                let s4_im = vdupq_n_f32(step4.im);
+                let mut sum_re = vdupq_n_f32(0.0);
+                let mut sum_im = vdupq_n_f32(0.0);
+                while done < n4 {
+                    let z = vld2q_f32(iq_ptr.add(2 * done));
+                    let yr = vfmsq_f32(vmulq_f32(z.0, l_re), z.1, l_im);
+                    let yi = vfmaq_f32(vmulq_f32(z.0, l_im), z.1, l_re);
+                    sum_re = vaddq_f32(sum_re, yr);
+                    sum_im = vaddq_f32(sum_im, yi);
+                    vst1q_f32(re_ptr.add(done), yr);
+                    vst1q_f32(im_ptr.add(done), yi);
+                    let nr = vfmsq_f32(vmulq_f32(l_re, s4_re), l_im, s4_im);
+                    let ni = vfmaq_f32(vmulq_f32(l_re, s4_im), l_im, s4_re);
+                    l_re = nr;
+                    l_im = ni;
+                    done += 4;
+                }
+                sum = Complex::new(vaddvq_f32(sum_re), vaddvq_f32(sum_im));
+                lanes[0] = Complex::new(vgetq_lane_f32::<0>(l_re), vgetq_lane_f32::<0>(l_im));
             }
         }
-        let done = chunks.len() * 4;
+
+        #[cfg(not(target_arch = "aarch64"))]
+        let (done, mut sum) = {
+            let mut sums = [Complex::new(0.0, 0.0); 4];
+            let (chunks, _) = iq.as_chunks::<4>();
+            for (z, (r, i)) in chunks.iter().zip(
+                re.as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(im.as_chunks_mut::<4>().0.iter_mut()),
+            ) {
+                for lane in 0..4 {
+                    let y = z[lane] * lanes[lane];
+                    sums[lane] += y;
+                    r[lane] = y.re;
+                    i[lane] = y.im;
+                    lanes[lane] *= step4;
+                }
+            }
+            (chunks.len() * 4, sums.iter().sum::<Complex<f32>>())
+        };
+
         let mut turn = lanes[0];
-        for (k, z) in tail.iter().enumerate() {
-            let y = z * turn;
-            sums[0] += y;
-            re[done + k] = y.re;
-            im[done + k] = y.im;
+        for k in done..iq.len() {
+            let y = iq[k] * turn;
+            sum += y;
+            re[k] = y.re;
+            im[k] = y.im;
             turn *= self.step;
         }
         self.turn = turn;
-        sums.iter().sum()
+        sum
     }
 
     fn update(&mut self) {
@@ -298,44 +332,143 @@ impl CarrierLock {
     }
 }
 
+const AM_HALF: usize = AM_TAPS / 2;
+
 /// AM video detected against the recovered carrier through a Nyquist slope, so a vestigial
 /// sideband comes out flat and its chroma unbent; a double sideband passes the same way.
 #[derive(Clone, Debug)]
 pub(super) struct Synchronous {
     carrier: CarrierLock,
-    even: RealDecimator,
-    odd: RealDecimator,
+    even_half: [f32; AM_HALF],
+    even_mid: f32,
+    odd_half: [f32; AM_HALF],
     re: Vec<f32>,
     im: Vec<f32>,
-    even_out: Vec<f32>,
-    odd_out: Vec<f32>,
 }
 
 impl Synchronous {
     fn new(video: f64, ramp: f64) -> Self {
         let (even, odd) = nyquist_taps(AM_TAPS, video, ramp);
+        let mut even_half = [0.0f32; AM_HALF];
+        let mut odd_half = [0.0f32; AM_HALF];
+        even_half.copy_from_slice(&even[..AM_HALF]);
+        odd_half.copy_from_slice(&odd[..AM_HALF]);
         Self {
             carrier: CarrierLock::new(),
-            even: RealDecimator::new(&even, 1),
-            odd: RealDecimator::new(&odd, 1),
-            re: Vec::new(),
-            im: Vec::new(),
-            even_out: Vec::new(),
-            odd_out: Vec::new(),
+            even_half,
+            even_mid: even[AM_HALF],
+            odd_half,
+            re: vec![0.0; AM_TAPS - 1],
+            im: vec![0.0; AM_TAPS - 1],
         }
     }
 
     fn process(&mut self, iq: &[Complex<f32>], video: &mut Vec<f32>) {
-        self.carrier.derotate(iq, &mut self.re, &mut self.im);
-        self.even.process(&self.re, &mut self.even_out);
-        self.odd.process(&self.im, &mut self.odd_out);
+        let len = iq.len();
+        let hist = AM_TAPS - 1;
+        self.re.resize(hist + len, 0.0);
+        self.im.resize(hist + len, 0.0);
+        self.carrier
+            .derotate_into(iq, &mut self.re[hist..], &mut self.im[hist..]);
         video.clear();
-        video.extend(
-            self.even_out
-                .iter()
-                .zip(&self.odd_out)
-                .map(|(&re, &im)| re - im),
+        video.resize(len, 0.0);
+        filter_nyquist(
+            &self.re,
+            &self.im,
+            &self.even_half,
+            self.even_mid,
+            &self.odd_half,
+            video,
         );
+        self.re.copy_within(len..len + hist, 0);
+        self.im.copy_within(len..len + hist, 0);
+        self.re.truncate(hist);
+        self.im.truncate(hist);
+    }
+}
+
+/// Fused symmetric `even` and antisymmetric `odd` Nyquist-slope FIR: computes `even(re) - odd(im)`
+/// in one pass with half the multiplies.
+fn filter_nyquist(
+    re: &[f32],
+    im: &[f32],
+    even_half: &[f32; AM_HALF],
+    even_mid: f32,
+    odd_half: &[f32; AM_HALF],
+    out: &mut [f32],
+) {
+    let last = AM_TAPS - 1;
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            vaddq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vmulq_f32, vst1q_f32,
+            vsubq_f32,
+        };
+        let mut done = 0usize;
+        let len = out.len();
+        let n16 = len & !15;
+        let rp = re.as_ptr();
+        let ip = im.as_ptr();
+        let dp = out.as_mut_ptr();
+        let emid = unsafe { vdupq_n_f32(even_mid) };
+        unsafe {
+            while done < n16 {
+                let mut a0 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF)), emid);
+                let mut a1 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 4)), emid);
+                let mut a2 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 8)), emid);
+                let mut a3 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 12)), emid);
+                for k in 0..AM_HALF {
+                    let ek = vdupq_n_f32(even_half[k]);
+                    let ok = vdupq_n_f32(odd_half[k]);
+                    let lo = done + k;
+                    let hi = done + last - k;
+                    let r0 = vaddq_f32(vld1q_f32(rp.add(lo)), vld1q_f32(rp.add(hi)));
+                    let r1 = vaddq_f32(vld1q_f32(rp.add(lo + 4)), vld1q_f32(rp.add(hi + 4)));
+                    let r2 = vaddq_f32(vld1q_f32(rp.add(lo + 8)), vld1q_f32(rp.add(hi + 8)));
+                    let r3 = vaddq_f32(vld1q_f32(rp.add(lo + 12)), vld1q_f32(rp.add(hi + 12)));
+                    let i0 = vsubq_f32(vld1q_f32(ip.add(hi)), vld1q_f32(ip.add(lo)));
+                    let i1 = vsubq_f32(vld1q_f32(ip.add(hi + 4)), vld1q_f32(ip.add(lo + 4)));
+                    let i2 = vsubq_f32(vld1q_f32(ip.add(hi + 8)), vld1q_f32(ip.add(lo + 8)));
+                    let i3 = vsubq_f32(vld1q_f32(ip.add(hi + 12)), vld1q_f32(ip.add(lo + 12)));
+                    a0 = vfmsq_f32(vfmaq_f32(a0, r0, ek), i0, ok);
+                    a1 = vfmsq_f32(vfmaq_f32(a1, r1, ek), i1, ok);
+                    a2 = vfmsq_f32(vfmaq_f32(a2, r2, ek), i2, ok);
+                    a3 = vfmsq_f32(vfmaq_f32(a3, r3, ek), i3, ok);
+                }
+                vst1q_f32(dp.add(done), a0);
+                vst1q_f32(dp.add(done + 4), a1);
+                vst1q_f32(dp.add(done + 8), a2);
+                vst1q_f32(dp.add(done + 12), a3);
+                done += 16;
+            }
+            while done + 4 <= len {
+                let mut a0 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF)), emid);
+                for k in 0..AM_HALF {
+                    let ek = vdupq_n_f32(even_half[k]);
+                    let ok = vdupq_n_f32(odd_half[k]);
+                    let lo = done + k;
+                    let hi = done + last - k;
+                    let r0 = vaddq_f32(vld1q_f32(rp.add(lo)), vld1q_f32(rp.add(hi)));
+                    let i0 = vsubq_f32(vld1q_f32(ip.add(hi)), vld1q_f32(ip.add(lo)));
+                    a0 = vfmsq_f32(vfmaq_f32(a0, r0, ek), i0, ok);
+                }
+                vst1q_f32(dp.add(done), a0);
+                done += 4;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (offset, slot) in out[done..].iter_mut().enumerate() {
+        let base = done + offset;
+        let mut sum = even_mid * re[base + AM_HALF];
+        for k in 0..AM_HALF {
+            sum += even_half[k] * (re[base + last - k] + re[base + k])
+                - odd_half[k] * (im[base + last - k] - im[base + k]);
+        }
+        *slot = sum;
     }
 }
 

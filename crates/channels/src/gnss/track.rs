@@ -208,6 +208,10 @@ impl Tracker {
     /// The carrier turns in lanes a block apart, and each block's chips are looked up before
     /// they multiply, so all but the look-up runs in vectors.
     fn correlate(&self, samples: &[Complex<f32>], phase: f64, carrier: f64) -> [Complex<f32>; 3] {
+        #[cfg(target_arch = "aarch64")]
+        if samples.len() >= 4 {
+            return self.correlate_neon(samples, phase, carrier);
+        }
         let step = self.chip_step();
         let turn = -TAU * self.carrier_hz / RATE;
         let lane = |k: usize| {
@@ -242,6 +246,105 @@ impl Tracker {
             }
         }
         sums.map(|[re, im]| Complex::new(re.iter().sum(), im.iter().sum()))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn correlate_neon(
+        &self,
+        samples: &[Complex<f32>],
+        phase: f64,
+        carrier: f64,
+    ) -> [Complex<f32>; 3] {
+        use std::arch::aarch64::{
+            vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vld2q_f32, vmulq_f32,
+        };
+        let step = self.chip_step();
+        let half_step = 2.0 * step;
+        let turn = -TAU * self.carrier_hz / RATE;
+        let mut init_cos = [0.0f32; 4];
+        let mut init_sin = [0.0f32; 4];
+        for k in 0..4 {
+            let (s, c) = (turn * k as f64 - carrier).sin_cos();
+            init_cos[k] = c as f32;
+            init_sin[k] = s as f32;
+        }
+        let (bs, bc) = (turn * 4.0).sin_cos();
+        let n4 = samples.len() & !3;
+        let sp = samples.as_ptr().cast::<f32>();
+        let mut half_at = 2.0 * phase;
+        let mut out = [Complex::default(); 3];
+        unsafe {
+            let mut vcos = vld1q_f32(init_cos.as_ptr());
+            let mut vsin = vld1q_f32(init_sin.as_ptr());
+            let vbc = vdupq_n_f32(bc as f32);
+            let vbs = vdupq_n_f32(bs as f32);
+            let mut er = vdupq_n_f32(0.0);
+            let mut ei = vdupq_n_f32(0.0);
+            let mut pr = vdupq_n_f32(0.0);
+            let mut pi = vdupq_n_f32(0.0);
+            let mut lr = vdupq_n_f32(0.0);
+            let mut li = vdupq_n_f32(0.0);
+            let mut i = 0;
+            while i < n4 {
+                let z = vld2q_f32(sp.add(2 * i));
+                let re = vfmsq_f32(vmulq_f32(z.0, vcos), z.1, vsin);
+                let im = vfmaq_f32(vmulq_f32(z.0, vsin), z.1, vcos);
+                let h0 = half_at as usize;
+                let h1 = (half_at + half_step) as usize;
+                let h2 = (half_at + 2.0 * half_step) as usize;
+                let h3 = (half_at + 3.0 * half_step) as usize;
+                half_at += 4.0 * half_step;
+                let ce = [
+                    self.code[usize::midpoint(h0, 3).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h1, 3).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h2, 3).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h3, 3).min(CHIPS + 1)],
+                ];
+                let cp = [
+                    self.code[usize::midpoint(h0, 2).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h1, 2).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h2, 2).min(CHIPS + 1)],
+                    self.code[usize::midpoint(h3, 2).min(CHIPS + 1)],
+                ];
+                let cl = [
+                    self.code[((h0 + 1) >> 1).min(CHIPS + 1)],
+                    self.code[((h1 + 1) >> 1).min(CHIPS + 1)],
+                    self.code[((h2 + 1) >> 1).min(CHIPS + 1)],
+                    self.code[((h3 + 1) >> 1).min(CHIPS + 1)],
+                ];
+                let vce = vld1q_f32(ce.as_ptr());
+                let vcp = vld1q_f32(cp.as_ptr());
+                let vcl = vld1q_f32(cl.as_ptr());
+                er = vfmaq_f32(er, re, vce);
+                ei = vfmaq_f32(ei, im, vce);
+                pr = vfmaq_f32(pr, re, vcp);
+                pi = vfmaq_f32(pi, im, vcp);
+                lr = vfmaq_f32(lr, re, vcl);
+                li = vfmaq_f32(li, im, vcl);
+                let nc = vfmsq_f32(vmulq_f32(vcos, vbc), vsin, vbs);
+                let ns = vfmaq_f32(vmulq_f32(vcos, vbs), vsin, vbc);
+                vcos = nc;
+                vsin = ns;
+                i += 4;
+            }
+            out[0] = Complex::new(vaddvq_f32(er), vaddvq_f32(ei));
+            out[1] = Complex::new(vaddvq_f32(pr), vaddvq_f32(pi));
+            out[2] = Complex::new(vaddvq_f32(lr), vaddvq_f32(li));
+        }
+        for (offset, sample) in samples[n4..].iter().enumerate() {
+            let k = n4 + offset;
+            let (s, c) = (turn * k as f64 - carrier).sin_cos();
+            let (c, s) = (c as f32, s as f32);
+            let re = sample.re * c - sample.im * s;
+            let im = sample.re * s + sample.im * c;
+            let half = (2.0 * (phase + k as f64 * step)) as usize;
+            for (tap, acc) in out.iter_mut().enumerate() {
+                let chip = self.code[((half + 3 - tap) >> 1).min(CHIPS + 1)];
+                acc.re += re * chip;
+                acc.im += im * chip;
+            }
+        }
+        out
     }
 
     /// Costas PLL with an FLL assist while phase lock is open, both data-insensitive.

@@ -2,8 +2,8 @@
 //! segment sync's place and drift from correlations summed over a few segments at a time.
 
 use num_complex::Complex;
-use sdrmm_dsp::math::fft::Transform;
-use sdrmm_modem::atsc::{SEGMENT, SEGMENT_SYNC};
+use sdrmm_dsp::math::{complex::scale_real_into, fft::Transform};
+use sdrmm_modem::atsc::SEGMENT;
 
 pub const FFT: usize = 8192;
 /// Segments searched for the segment sync, in [`WINDOWS`] windows.
@@ -38,7 +38,7 @@ pub struct Acquirer {
     spectrum: Vec<Complex<f32>>,
     power: Vec<f32>,
     windows: Vec<[f32; SEGMENT]>,
-    window: Vec<Complex<f32>>,
+    window: Vec<f32>,
 }
 
 impl Default for Acquirer {
@@ -58,7 +58,7 @@ impl Acquirer {
             window: (0..FFT)
                 .map(|n| {
                     let phase = std::f32::consts::TAU * n as f32 / FFT as f32;
-                    Complex::new(0.5 - 0.5 * phase.cos(), 0.0)
+                    0.5 - 0.5 * phase.cos()
                 })
                 .collect(),
         }
@@ -68,12 +68,12 @@ impl Acquirer {
     /// samples; mean power `power` is what the gain aims for.
     pub fn acquire(&mut self, input: &[Complex<f32>], power: f32) -> Option<Found> {
         let input = input.get(..SPAN)?;
-        let mean = input.iter().map(Complex::norm_sqr).sum::<f32>() / SPAN as f32;
+        let mean = sum_norm_sqr(input) / SPAN as f32;
         if mean <= 0.0 || !mean.is_finite() {
             return None;
         }
-        let frequency = self.pilot(input)?;
         let (sync, rate) = self.segment_sync(input)?;
+        let frequency = self.pilot(input)?;
         Some(Found {
             frequency,
             sync,
@@ -85,13 +85,9 @@ impl Acquirer {
     fn pilot(&mut self, input: &[Complex<f32>]) -> Option<f32> {
         self.power.fill(0.0);
         for block in input.as_chunks::<FFT>().0 {
-            for ((slot, &x), w) in self.spectrum.iter_mut().zip(block).zip(&self.window) {
-                *slot = x * w.re;
-            }
+            scale_real_into(&mut self.spectrum, block, &self.window);
             self.transform.process(&mut self.spectrum);
-            for (power, bin) in self.power.iter_mut().zip(&self.spectrum) {
-                *power += bin.norm_sqr();
-            }
+            accumulate_power(&mut self.power, &self.spectrum);
         }
         let nominal = 3 * FFT / 4;
         let reach = (PILOT_REACH * FFT as f64).ceil() as usize;
@@ -135,20 +131,149 @@ impl Acquirer {
     }
 }
 
+fn sum_norm_sqr(input: &[Complex<f32>]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
+        let floats = input.len() * 2;
+        let ptr = input.as_ptr().cast::<f32>();
+        let mut i = 0;
+        let mut sum = unsafe {
+            let mut a0 = vdupq_n_f32(0.0);
+            let mut a1 = vdupq_n_f32(0.0);
+            let mut a2 = vdupq_n_f32(0.0);
+            let mut a3 = vdupq_n_f32(0.0);
+            while i + 16 <= floats {
+                let v0 = vld1q_f32(ptr.add(i));
+                let v1 = vld1q_f32(ptr.add(i + 4));
+                let v2 = vld1q_f32(ptr.add(i + 8));
+                let v3 = vld1q_f32(ptr.add(i + 12));
+                a0 = vfmaq_f32(a0, v0, v0);
+                a1 = vfmaq_f32(a1, v1, v1);
+                a2 = vfmaq_f32(a2, v2, v2);
+                a3 = vfmaq_f32(a3, v3, v3);
+                i += 16;
+            }
+            vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)))
+        };
+        for sample in &input[i / 2..] {
+            sum += sample.norm_sqr();
+        }
+        sum
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    input.iter().map(Complex::norm_sqr).sum()
+}
+
+fn accumulate_power(power: &mut [f32], spectrum: &[Complex<f32>]) {
+    #[cfg(target_arch = "aarch64")]
+    let i = {
+        use std::arch::aarch64::{vfmaq_f32, vld1q_f32, vld2q_f32, vst1q_f32};
+        let mut i = 0usize;
+        let len = power.len().min(spectrum.len());
+        let pp = power.as_mut_ptr();
+        let sp = spectrum.as_ptr().cast::<f32>();
+        unsafe {
+            while i + 4 <= len {
+                let z = vld2q_f32(sp.add(2 * i));
+                let p = vld1q_f32(pp.add(i));
+                vst1q_f32(pp.add(i), vfmaq_f32(vfmaq_f32(p, z.0, z.0), z.1, z.1));
+                i += 4;
+            }
+        }
+        i
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let i = 0usize;
+    for (p, bin) in power[i..].iter_mut().zip(&spectrum[i..]) {
+        *p += bin.norm_sqr();
+    }
+}
+
 /// Adds, for each place in a segment, the power of the segment sync correlation there.
 fn accumulate(segment: &[Complex<f32>], sums: &mut [f32; SEGMENT]) {
-    let turns = [
-        Complex::new(1.0, 0.0),
-        Complex::new(0.0, 1.0),
-        Complex::new(-1.0, 0.0),
-        Complex::new(0.0, -1.0),
-    ];
-    for (place, sum) in sums.iter_mut().enumerate() {
-        let mut correlation = Complex::new(0.0, 0.0);
-        for (k, &level) in SEGMENT_SYNC.iter().enumerate() {
-            correlation += segment[place + k] * turns[(place + k) % 4] * level;
+    #[cfg(target_arch = "aarch64")]
+    {
+        accumulate_neon(segment, sums);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let turn = |index: usize, z: Complex<f32>| match index & 3 {
+            0 => z,
+            1 => Complex::new(-z.im, z.re),
+            2 => Complex::new(-z.re, -z.im),
+            _ => Complex::new(z.im, -z.re),
+        };
+        let mut u0 = turn(0, segment[0]);
+        let mut u1 = turn(1, segment[1]);
+        let mut u2 = turn(2, segment[2]);
+        for (place, sum) in sums.iter_mut().enumerate() {
+            let u3 = turn(place + 3, segment[place + 3]);
+            let corr = (u0 - u1) + (u3 - u2);
+            *sum += 25.0 * corr.norm_sqr();
+            u0 = u1;
+            u1 = u2;
+            u2 = u3;
         }
-        *sum += correlation.norm_sqr();
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn accumulate_neon(segment: &[Complex<f32>], sums: &mut [f32; SEGMENT]) {
+    use std::arch::aarch64::{
+        float32x4_t, uint32x4_t, vaddq_f32, vbslq_f32, vdupq_n_f32, veorq_u32, vextq_f32,
+        vfmaq_f32, vld1q_f32, vld1q_u32, vld2q_f32, vmulq_f32, vreinterpretq_f32_u32,
+        vreinterpretq_u32_f32, vst1q_f32, vsubq_f32,
+    };
+    const SIGN: u32 = 0x8000_0000;
+    const EVEN_MASK: [u32; 4] = [u32::MAX, 0, u32::MAX, 0];
+    const RE_SIGN: [u32; 4] = [0, SIGN, SIGN, 0];
+    const IM_SIGN: [u32; 4] = [0, 0, SIGN, SIGN];
+
+    #[inline(always)]
+    unsafe fn load_turned(
+        ptr: *const f32,
+        even: uint32x4_t,
+        re_sign: uint32x4_t,
+        im_sign: uint32x4_t,
+    ) -> (float32x4_t, float32x4_t) {
+        unsafe {
+            let z = vld2q_f32(ptr);
+            let a = vbslq_f32(even, z.0, z.1);
+            let b = vbslq_f32(even, z.1, z.0);
+            let re = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(a), re_sign));
+            let im = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(b), im_sign));
+            (re, im)
+        }
+    }
+
+    debug_assert!(segment.len() >= SEGMENT + 4);
+    let sp = segment.as_ptr().cast::<f32>();
+    let dp = sums.as_mut_ptr();
+    unsafe {
+        let even = vld1q_u32(EVEN_MASK.as_ptr());
+        let re_sign = vld1q_u32(RE_SIGN.as_ptr());
+        let im_sign = vld1q_u32(IM_SIGN.as_ptr());
+        let scale = vdupq_n_f32(25.0);
+        let (mut cur_re, mut cur_im) = load_turned(sp, even, re_sign, im_sign);
+        let mut place = 0;
+        while place < SEGMENT {
+            let (next_re, next_im) = load_turned(sp.add(2 * (place + 4)), even, re_sign, im_sign);
+            let u1_re = vextq_f32::<1>(cur_re, next_re);
+            let u2_re = vextq_f32::<2>(cur_re, next_re);
+            let u3_re = vextq_f32::<3>(cur_re, next_re);
+            let u1_im = vextq_f32::<1>(cur_im, next_im);
+            let u2_im = vextq_f32::<2>(cur_im, next_im);
+            let u3_im = vextq_f32::<3>(cur_im, next_im);
+            let c_re = vaddq_f32(vsubq_f32(cur_re, u1_re), vsubq_f32(u3_re, u2_re));
+            let c_im = vaddq_f32(vsubq_f32(cur_im, u1_im), vsubq_f32(u3_im, u2_im));
+            let p = vfmaq_f32(vmulq_f32(c_re, c_re), c_im, c_im);
+            let acc = vld1q_f32(dp.add(place));
+            vst1q_f32(dp.add(place), vfmaq_f32(acc, p, scale));
+            cur_re = next_re;
+            cur_im = next_im;
+            place += 4;
+        }
     }
 }
 

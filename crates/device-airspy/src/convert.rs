@@ -1,8 +1,9 @@
-use sdrmm_device::{Sample, SampleConverter};
+use sdrmm_device::{Sample, SampleConverter, extend_masked_u16_real_le};
 use sdrmm_dsp::{RealToIq, filter::iir::DcBlocker};
 
 /// The ADC delivers unsigned 12-bit codes, so mid-scale is the zero of the signal.
 const MID_SCALE: f32 = 2048.0;
+const INV_SCALE: f32 = 1.0 / MID_SCALE;
 const CODE_MASK: u16 = 0x0fff;
 
 /// Turns the real codes an Airspy sends into the complex baseband the engine reads.
@@ -42,13 +43,15 @@ impl SampleConverter for AirspyConverter {
                 .push(code_to_f32(u16::from_le_bytes([low, *high])));
             rest = tail;
         }
-        let (pairs, remainder) = rest.as_chunks::<2>();
-        self.real.extend(
-            pairs
-                .iter()
-                .map(|pair| code_to_f32(u16::from_le_bytes(*pair))),
+        let whole = rest.len() & !1;
+        extend_masked_u16_real_le(
+            &rest[..whole],
+            CODE_MASK,
+            MID_SCALE,
+            INV_SCALE,
+            &mut self.real,
         );
-        self.carry = remainder.first().copied();
+        self.carry = rest.get(whole).copied();
 
         self.dc.process(&mut self.real);
         self.converter.process(&self.real, &mut self.out);

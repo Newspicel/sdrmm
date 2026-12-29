@@ -1,7 +1,9 @@
 //! Soft Viterbi decoding of rate 1/n convolutional codes of constraint length 9, such as
 //! the HD Radio AM codes (NRSC-5 1012s section 9.1), for long tail-biting frames.
 
-use crate::coding::fec::conv::{Soft, pack_flags};
+use crate::coding::fec::conv::Soft;
+#[cfg(not(target_arch = "aarch64"))]
+use crate::coding::fec::conv::pack_flags;
 
 const MEMORY: u32 = 8;
 const STATES: usize = 1 << MEMORY;
@@ -221,39 +223,103 @@ fn butterfly(
     signs: &Signs,
     symbol: &[Soft],
 ) -> Decisions {
-    let mut branch = [0i32; PAIRS];
-    for (row, &value) in signs.iter().zip(symbol) {
-        let value = i32::from(value);
-        for (sum, &sign) in branch.iter_mut().zip(row) {
-            *sum += (value ^ sign) - sign;
+    #[cfg(target_arch = "aarch64")]
+    {
+        butterfly_neon(metrics, next, signs, symbol)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut branch = [0i32; PAIRS];
+        for (row, &value) in signs.iter().zip(symbol) {
+            let value = i32::from(value);
+            for (sum, &sign) in branch.iter_mut().zip(row) {
+                *sum += (value ^ sign) - sign;
+            }
         }
+        let mut even = [0i32; PAIRS];
+        let mut odd = [0i32; PAIRS];
+        for (pair, &[from_even, from_odd]) in metrics.as_chunks::<2>().0.iter().enumerate() {
+            even[pair] = from_even;
+            odd[pair] = from_odd;
+        }
+        let mut taken = [0u8; STATES];
+        let (low, high) = next.split_at_mut(PAIRS);
+        let (taken_low, taken_high) = taken.split_at_mut(PAIRS);
+        for pair in 0..PAIRS {
+            let (a, b) = (even[pair] + branch[pair], odd[pair] - branch[pair]);
+            low[pair] = a.max(b);
+            taken_low[pair] = u8::from(b > a);
+        }
+        for pair in 0..PAIRS {
+            let (c, d) = (even[pair] - branch[pair], odd[pair] + branch[pair]);
+            high[pair] = c.max(d);
+            taken_high[pair] = u8::from(d > c);
+        }
+        let mut decisions = [0u64; STATES / 64];
+        for (word, flags) in decisions.iter_mut().zip(taken.as_chunks::<64>().0) {
+            let mut bytes = [0u8; 8];
+            for (byte, &flags) in bytes.iter_mut().zip(flags.as_chunks::<8>().0) {
+                *byte = pack_flags(flags);
+            }
+            *word = u64::from_le_bytes(bytes);
+        }
+        decisions
     }
-    let mut even = [0i32; PAIRS];
-    let mut odd = [0i32; PAIRS];
-    for (pair, &[from_even, from_odd]) in metrics.as_chunks::<2>().0.iter().enumerate() {
-        even[pair] = from_even;
-        odd[pair] = from_odd;
-    }
-    let mut taken = [0u8; STATES];
-    let (low, high) = next.split_at_mut(PAIRS);
-    let (taken_low, taken_high) = taken.split_at_mut(PAIRS);
-    for pair in 0..PAIRS {
-        let (a, b) = (even[pair] + branch[pair], odd[pair] - branch[pair]);
-        low[pair] = a.max(b);
-        taken_low[pair] = u8::from(b > a);
-    }
-    for pair in 0..PAIRS {
-        let (c, d) = (even[pair] - branch[pair], odd[pair] + branch[pair]);
-        high[pair] = c.max(d);
-        taken_high[pair] = u8::from(d > c);
-    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn butterfly_neon(
+    metrics: &[i32; STATES],
+    next: &mut [i32; STATES],
+    signs: &Signs,
+    symbol: &[Soft],
+) -> Decisions {
+    use std::arch::aarch64::{
+        vaddq_s32, vaddvq_u32, vandq_u32, vcgtq_s32, vdupq_n_s32, veorq_s32, vld1q_s32, vld1q_u32,
+        vld2q_s32, vmaxq_s32, vst1q_s32, vsubq_s32,
+    };
+    const BIT_WEIGHTS: [u32; 4] = [1, 2, 4, 8];
     let mut decisions = [0u64; STATES / 64];
-    for (word, flags) in decisions.iter_mut().zip(taken.as_chunks::<64>().0) {
-        let mut bytes = [0u8; 8];
-        for (byte, &flags) in bytes.iter_mut().zip(flags.as_chunks::<8>().0) {
-            *byte = pack_flags(flags);
+    let mp = metrics.as_ptr();
+    let low_ptr = next.as_mut_ptr();
+    let high_ptr = unsafe { next.as_mut_ptr().add(PAIRS) };
+    let outputs = symbol.len().min(MAX_OUTPUTS);
+    unsafe {
+        let weights = vld1q_u32(BIT_WEIGHTS.as_ptr());
+        let mut vals = [vdupq_n_s32(0); MAX_OUTPUTS];
+        for (slot, &soft) in vals.iter_mut().zip(symbol.iter().take(outputs)) {
+            *slot = vdupq_n_s32(i32::from(soft));
         }
-        *word = u64::from_le_bytes(bytes);
+        for half in 0..2 {
+            let base = half * 64;
+            let mut d_low = 0u64;
+            let mut d_high = 0u64;
+            let mut step = 0usize;
+            while step < 64 {
+                let pair = base + step;
+                let mut br = vdupq_n_s32(0);
+                for gen_i in 0..outputs {
+                    let s = vld1q_s32(signs[gen_i].as_ptr().add(pair));
+                    br = vaddq_s32(br, vsubq_s32(veorq_s32(vals[gen_i], s), s));
+                }
+                let eo = vld2q_s32(mp.add(2 * pair));
+                let a = vaddq_s32(eo.0, br);
+                let b = vsubq_s32(eo.1, br);
+                vst1q_s32(low_ptr.add(pair), vmaxq_s32(a, b));
+                let m_low = vaddvq_u32(vandq_u32(vcgtq_s32(b, a), weights));
+                d_low |= u64::from(m_low) << step;
+
+                let c = vsubq_s32(eo.0, br);
+                let d = vaddq_s32(eo.1, br);
+                vst1q_s32(high_ptr.add(pair), vmaxq_s32(c, d));
+                let m_high = vaddvq_u32(vandq_u32(vcgtq_s32(d, c), weights));
+                d_high |= u64::from(m_high) << step;
+
+                step += 4;
+            }
+            decisions[half] = d_low;
+            decisions[half + 2] = d_high;
+        }
     }
     decisions
 }

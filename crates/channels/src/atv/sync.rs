@@ -4,15 +4,22 @@ use super::standard::Geometry;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Samples {
     data: Vec<f32>,
+    head: usize,
     base: u64,
 }
 
 impl Samples {
     pub fn reserve(&mut self, samples: usize) {
-        self.data.reserve(samples);
+        self.data.reserve(samples.saturating_mul(2));
     }
 
     pub fn extend(&mut self, samples: &[f32]) {
+        if self.head > 0 && self.data.len() + samples.len() > self.data.capacity() {
+            let live = self.data.len() - self.head;
+            self.data.copy_within(self.head.., 0);
+            self.data.truncate(live);
+            self.head = 0;
+        }
         self.data.extend_from_slice(samples);
     }
 
@@ -24,24 +31,34 @@ impl Samples {
     /// Forgets every sample and counts from the start again, in the room it holds.
     pub fn clear(&mut self) {
         self.data.clear();
+        self.head = 0;
         self.base = 0;
     }
 
+    fn live(&self) -> usize {
+        self.data.len() - self.head
+    }
+
     pub fn end(&self) -> u64 {
-        self.base + self.data.len() as u64
+        self.base + self.live() as u64
     }
 
     /// Samples `from..to`, cut to what is held.
     pub fn span(&self, from: u64, to: u64) -> &[f32] {
-        let start = from.saturating_sub(self.base).min(self.data.len() as u64) as usize;
-        let stop = to.saturating_sub(self.base).min(self.data.len() as u64) as usize;
-        &self.data[start..stop.max(start)]
+        let live = self.live() as u64;
+        let start = from.saturating_sub(self.base).min(live) as usize;
+        let stop = to.saturating_sub(self.base).min(live) as usize;
+        &self.data[self.head + start..self.head + stop.max(start)]
     }
 
     pub fn forget_before(&mut self, index: u64) {
-        let drop = index.saturating_sub(self.base).min(self.data.len() as u64);
-        self.data.drain(..drop as usize);
+        let drop = index.saturating_sub(self.base).min(self.live() as u64);
+        self.head += drop as usize;
         self.base += drop;
+        if self.head == self.data.len() {
+            self.data.clear();
+            self.head = 0;
+        }
     }
 }
 
@@ -207,17 +224,19 @@ impl Acquire {
         if self.seen == 0 {
             self.sum = held[..next].iter().copied().map(f64::from).sum();
         }
+        let inv_width = (width as f64).recip();
+        let half_w = f64::midpoint(width as f64, 1.0);
         while let Some(coming) = held[next..].first_chunk::<N>() {
-            let going = &held[next.saturating_sub(width)..(next + N).saturating_sub(width)];
-            let left: f32 = match going.first_chunk::<N>() {
-                Some(going) => going.iter().sum(),
-                None => going.iter().sum(),
+            let left: f32 = if next >= width {
+                held[next - width..next - width + N].iter().sum()
+            } else {
+                held[..((next + N).saturating_sub(width))].iter().sum()
             };
             self.sum += f64::from(coming.iter().sum::<f32>()) - f64::from(left);
             next += N;
             self.scan += N as u64;
-            let at = self.scan as f64 - f64::midpoint(width as f64, 1.0);
-            let found = self.step::<N>((self.sum / width as f64) as f32, at, g, width);
+            let at = self.scan as f64 - half_w;
+            let found = self.step::<N>((self.sum * inv_width) as f32, at, g, width);
             if found.is_some() {
                 return found;
             }
@@ -234,6 +253,7 @@ impl Acquire {
         g: &Geometry,
         width: usize,
     ) -> Option<(f64, Levels)> {
+        const MEAN_FLOOR_SEEN: u64 = (1.0 / MEAN_TRACK) as u64 + 1;
         let stride = N as f32;
         self.seen += N as u64;
         if self.seen <= width as u64 {
@@ -246,20 +266,26 @@ impl Acquire {
             TIP_RELEASE * stride
         };
         self.tip += attack * (s - self.tip);
-        self.mean += (MEAN_TRACK * stride).max(stride / self.seen as f32) * (s - self.mean);
+        let mean_gain = if self.seen >= MEAN_FLOOR_SEEN {
+            MEAN_TRACK * stride
+        } else {
+            (MEAN_TRACK * stride).max(stride / self.seen as f32)
+        };
+        self.mean += mean_gain * (s - self.mean);
         let slice = self.tip + SLICE * (self.mean - self.tip);
         let previous = std::mem::replace(&mut self.previous, s);
         if (self.seen as f64) < g.line {
             return None;
         }
-        let crossing = at - f64::from(stride * (s - slice) / (s - previous));
         if previous >= slice && s < slice {
+            let crossing = at - f64::from(stride * (s - slice) / (s - previous));
             self.fall = Some(crossing);
             return None;
         }
         if previous >= slice || s < slice {
             return None;
         }
+        let crossing = at - f64::from(stride * (s - slice) / (s - previous));
         let fall = self.fall.take()?;
         if !(PULSE_WIDTH.0..PULSE_WIDTH.1).contains(&((crossing - fall) / g.sync)) {
             return None;
@@ -471,7 +497,13 @@ impl LineSync {
                 return None;
             }
             for (sum, &v) in self.folds[line / half].iter_mut().zip(row) {
-                *sum += v / half as f32;
+                *sum += v;
+            }
+        }
+        let inv_half = (half as f32).recip();
+        for fold in &mut self.folds {
+            for sum in fold.iter_mut() {
+                *sum *= inv_half;
             }
         }
         let (upright, found) = self.fold_lock(1.0, from, len);

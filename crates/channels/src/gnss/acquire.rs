@@ -4,7 +4,10 @@
 use std::f64::consts::TAU;
 
 use num_complex::Complex;
-use sdrmm_dsp::math::fft::FftPair;
+use sdrmm_dsp::{
+    Nco,
+    math::{complex::mul_conj_in_place, fft::FftPair},
+};
 
 #[cfg(test)]
 use super::code::sampled_code;
@@ -33,6 +36,7 @@ pub(super) struct Search {
     span_hz: u32,
     threshold: f32,
     fft: FftPair,
+    nco: Nco,
     snapshot: Vec<Complex<f32>>,
     snapshot_start: u64,
     filled_ms: usize,
@@ -54,6 +58,7 @@ impl Search {
             span_hz,
             threshold,
             fft: FftPair::new(SAMPLES_PER_MS),
+            nco: Nco::new(0.0, RATE as f32),
             snapshot: vec![Complex::default(); SNAPSHOT_MS * SAMPLES_PER_MS],
             snapshot_start: 0,
             filled_ms: 0,
@@ -170,7 +175,9 @@ impl Search {
             let (ms, slot) = (index / 2, index % 2);
             let doppler = lowest + slot as i32 * DOPPLER_STEP_HZ;
             let samples = &self.snapshot[ms * SAMPLES_PER_MS..][..SAMPLES_PER_MS];
-            wipe(samples, f64::from(doppler), spectrum);
+            self.nco.reset();
+            self.nco.set_turns(-f64::from(doppler) / RATE);
+            self.nco.mix_into(samples, spectrum);
             self.fft.forward(spectrum);
         }
     }
@@ -178,19 +185,17 @@ impl Search {
     fn correlate(&mut self, row: usize, ms: usize) {
         let spectrum = &self.spectra[(ms * 2 + row % 2) * SAMPLES_PER_MS..][..SAMPLES_PER_MS];
         let (head, tail) = spectrum.split_at((row / 2) % SAMPLES_PER_MS);
-        let shifted = tail.iter().chain(head);
-        for ((bin, &value), code) in self.buf.iter_mut().zip(shifted).zip(&self.code_fft) {
-            *bin = value * code.conj();
-        }
+        let split = tail.len();
+        self.buf[..split].copy_from_slice(tail);
+        self.buf[split..].copy_from_slice(head);
+        mul_conj_in_place(&mut self.buf, &self.code_fft);
         self.fft.inverse(&mut self.buf);
     }
 
     fn accumulate(&mut self, row: usize, ms: usize) {
         self.correlate(row, ms);
         let powers = &mut self.powers[row * SAMPLES_PER_MS..][..SAMPLES_PER_MS];
-        for (sum, value) in powers.iter_mut().zip(&self.buf) {
-            *sum += value.norm_sqr();
-        }
+        add_norm_sqr(powers, &self.buf);
     }
 
     fn strongest_away_from(&self, phase: usize) -> f32 {
@@ -248,20 +253,27 @@ impl Search {
     /// bit flip only negates one product, so it shrinks the sum but leaves its angle.
     fn fine_doppler(&self, coarse_hz: f64, delay: f64) -> f64 {
         let step = TAU * coarse_hz / RATE;
-        let start = delay.round() as usize;
+        let rot = Complex::from_polar(1.0, -step);
+        let start = delay.round() as usize % SAMPLES_PER_MS;
+        let split = SAMPLES_PER_MS - start;
         let mut previous: Option<Complex<f64>> = None;
         let mut turn = Complex::<f64>::default();
         for ms in 0..SNAPSHOT_MS {
+            let base = ms * SAMPLES_PER_MS;
+            let mut carrier = Complex::from_polar(1.0, -step * base as f64);
             let mut prompt = Complex::<f64>::default();
-            for k in 0..SAMPLES_PER_MS {
-                let n = ms * SAMPLES_PER_MS + k;
-                let code =
-                    self.code[(k + SAMPLES_PER_MS - start % SAMPLES_PER_MS) % SAMPLES_PER_MS];
-                let sample = self.snapshot[n];
-                let carrier = Complex::from_polar(1.0, -step * n as f64);
+            let block = &self.snapshot[base..base + SAMPLES_PER_MS];
+            for (&sample, &code) in block[..start].iter().zip(&self.code[split..]) {
                 prompt += Complex::new(f64::from(sample.re), f64::from(sample.im))
                     * carrier
                     * f64::from(code);
+                carrier *= rot;
+            }
+            for (&sample, &code) in block[start..].iter().zip(&self.code[..split]) {
+                prompt += Complex::new(f64::from(sample.re), f64::from(sample.im))
+                    * carrier
+                    * f64::from(code);
+                carrier *= rot;
             }
             if let Some(previous) = previous {
                 turn += prompt * previous.conj();
@@ -276,17 +288,42 @@ fn rows(span_hz: u32) -> usize {
     (2 * span_hz as usize) / DOPPLER_STEP_HZ as usize + 1
 }
 
-fn wipe(input: &[Complex<f32>], doppler_hz: f64, out: &mut [Complex<f32>]) {
-    let step = TAU * doppler_hz / RATE;
-    for (n, (slot, &sample)) in out.iter_mut().zip(input).enumerate() {
-        let (sin, cos) = (step * n as f64).sin_cos();
-        *slot = sample * Complex::new(cos as f32, -sin as f32);
+fn add_norm_sqr(powers: &mut [f32], buf: &[Complex<f32>]) {
+    #[cfg(target_arch = "aarch64")]
+    let i = {
+        use std::arch::aarch64::{vfmaq_f32, vld1q_f32, vld2q_f32, vst1q_f32};
+        let mut i = 0usize;
+        let len = powers.len().min(buf.len());
+        let pp = powers.as_mut_ptr();
+        let bp = buf.as_ptr().cast::<f32>();
+        unsafe {
+            while i + 4 <= len {
+                let z = vld2q_f32(bp.add(2 * i));
+                let p = vld1q_f32(pp.add(i));
+                vst1q_f32(pp.add(i), vfmaq_f32(vfmaq_f32(p, z.0, z.0), z.1, z.1));
+                i += 4;
+            }
+        }
+        i
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let i = 0usize;
+    for (sum, value) in powers[i..].iter_mut().zip(&buf[i..]) {
+        *sum += value.norm_sqr();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wipe(input: &[Complex<f32>], doppler_hz: f64, out: &mut [Complex<f32>]) {
+        let step = TAU * doppler_hz / RATE;
+        for (n, (slot, &sample)) in out.iter_mut().zip(input).enumerate() {
+            let (sin, cos) = (step * n as f64).sin_cos();
+            *slot = sample * Complex::new(cos as f32, -sin as f32);
+        }
+    }
 
     fn signal(prn: u8, doppler_hz: f64, delay: usize, ms: usize) -> Vec<Complex<f32>> {
         let code = sampled_code(prn, SAMPLES_PER_MS);

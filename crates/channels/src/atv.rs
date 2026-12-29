@@ -351,11 +351,17 @@ impl Channel for AtvChannel {
             sound.process_composite(&self.video, out);
         }
         let polarity = self.polarity;
-        for v in &mut self.video {
-            *v *= polarity;
+        if polarity < 0.0 {
+            for v in &mut self.video {
+                *v = -*v;
+            }
         }
-        self.rate.process(&self.video, &mut self.resampled);
-        self.samples.extend(&self.resampled);
+        if matches!(self.rate, Rate::Same) {
+            self.samples.extend(&self.video);
+        } else {
+            self.rate.process(&self.video, &mut self.resampled);
+            self.samples.extend(&self.resampled);
+        }
         self.on_lines(out);
     }
 }

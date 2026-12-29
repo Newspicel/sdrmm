@@ -62,9 +62,12 @@ impl CoarseTune {
     }
 
     /// `iq` with the carrier offset taken out.
-    pub fn process(&mut self, iq: &[Complex<f32>]) -> &[Complex<f32>] {
+    pub fn process<'a>(&'a mut self, iq: &'a [Complex<f32>]) -> &'a [Complex<f32>] {
         if self.searching {
             self.observe(iq);
+        }
+        if self.turns == 0.0 {
+            return iq;
         }
         self.mixed.clear();
         self.mixed.resize(iq.len(), Complex::default());
@@ -72,9 +75,12 @@ impl CoarseTune {
         &self.mixed
     }
 
-    fn observe(&mut self, iq: &[Complex<f32>]) {
-        for &sample in iq {
-            self.squared.push(sample * sample);
+    fn observe(&mut self, mut iq: &[Complex<f32>]) {
+        while !iq.is_empty() {
+            let need = SEARCH_LEN - self.squared.len();
+            let take = need.min(iq.len());
+            extend_squared(&iq[..take], &mut self.squared);
+            iq = &iq[take..];
             if self.squared.len() == SEARCH_LEN {
                 self.estimate();
                 self.squared.clear();
@@ -84,15 +90,7 @@ impl CoarseTune {
 
     fn estimate(&mut self) {
         self.transform.process(&mut self.squared);
-        let mut sum = 0.0;
-        let (mut peak, mut highest) = (0, 0.0);
-        for (index, bin) in self.squared.iter().enumerate() {
-            let level = bin.norm_sqr().sqrt();
-            sum += level;
-            if level >= highest {
-                (peak, highest) = (index, level);
-            }
-        }
+        let (peak, highest, sum) = spectrum_peak_and_sum(&self.squared);
         if highest < MIN_PEAK_OVER_MEAN * sum / SEARCH_LEN as f32 {
             return;
         }
@@ -104,6 +102,93 @@ impl CoarseTune {
         self.turns = signed / SEARCH_LEN as f64 / 2.0;
         self.nco.set_turns(-self.turns);
     }
+}
+
+fn extend_squared(src: &[Complex<f32>], dst: &mut Vec<Complex<f32>>) {
+    let count = src.len();
+    if count == 0 {
+        return;
+    }
+    let start = dst.len();
+    dst.reserve(count);
+    let out = dst.spare_capacity_mut().as_mut_ptr().cast::<Complex<f32>>();
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vaddq_f32, vfmsq_f32, vld2q_f32, vmulq_f32, vst2q_f32,
+        };
+        let mut done = 0usize;
+        let n4 = count & !3;
+        let sp = src.as_ptr().cast::<f32>();
+        let dp = out.cast::<f32>();
+        unsafe {
+            while done < n4 {
+                let z = vld2q_f32(sp.add(2 * done));
+                let re = vfmsq_f32(vmulq_f32(z.0, z.0), z.1, z.1);
+                let ri = vmulq_f32(z.0, z.1);
+                let im = vaddq_f32(ri, ri);
+                vst2q_f32(dp.add(2 * done), float32x4x2_t(re, im));
+                done += 4;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (offset, &sample) in src[done..].iter().enumerate() {
+        unsafe {
+            out.add(done + offset).write(sample * sample);
+        }
+    }
+    unsafe {
+        dst.set_len(start + count);
+    }
+}
+
+fn spectrum_peak_and_sum(bins: &[Complex<f32>]) -> (usize, f32, f32) {
+    let (mut peak, mut highest) = (0usize, 0.0f32);
+    #[cfg(target_arch = "aarch64")]
+    let (i, mut sum) = {
+        use std::arch::aarch64::{
+            vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld2q_f32, vmaxvq_f32, vmulq_f32,
+            vsqrtq_f32, vst1q_f32,
+        };
+        let mut i = 0usize;
+        let n4 = bins.len() & !3;
+        let sp = bins.as_ptr().cast::<f32>();
+        let sum = unsafe {
+            let mut vsum = vdupq_n_f32(0.0);
+            while i < n4 {
+                let z = vld2q_f32(sp.add(2 * i));
+                let mag = vsqrtq_f32(vfmaq_f32(vmulq_f32(z.0, z.0), z.1, z.1));
+                vsum = vaddq_f32(vsum, mag);
+                if vmaxvq_f32(mag) >= highest {
+                    let mut m = [0.0f32; 4];
+                    vst1q_f32(m.as_mut_ptr(), mag);
+                    for (k, &level) in m.iter().enumerate() {
+                        if level >= highest {
+                            (peak, highest) = (i + k, level);
+                        }
+                    }
+                }
+                i += 4;
+            }
+            vaddvq_f32(vsum)
+        };
+        (i, sum)
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let (i, mut sum) = (0usize, 0.0f32);
+
+    for (offset, bin) in bins[i..].iter().enumerate() {
+        let level = bin.norm_sqr().sqrt();
+        sum += level;
+        if level >= highest {
+            (peak, highest) = (i + offset, level);
+        }
+    }
+    (peak, highest, sum)
 }
 
 impl Default for CoarseTune {

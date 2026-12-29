@@ -96,16 +96,23 @@ impl Codebook {
         let y: [Complex<f32>; CHIPS] = std::array::from_fn(|k| chips[k] * scale);
         match self.mode {
             CckMode::Bits8 => {
-                for p2 in 0..4 {
-                    let u = turn(y[0], p2) + y[1];
-                    let v = turn(y[2], p2) - y[3];
-                    let s = turn(y[4], p2) + y[5];
-                    let t = y[7] - turn(y[6], p2);
-                    for p3 in 0..4 {
-                        let a = turn(u, p3) + v;
-                        let b = turn(s, p3) + t;
-                        for p4 in 0..4 {
-                            out[(p2 | p3 << 2 | p4 << 4) as usize] = turn(a, p4) + b;
+                #[cfg(target_arch = "aarch64")]
+                {
+                    correlate_bits8_neon(&y, out);
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    for p2 in 0..4 {
+                        let u = turn(y[0], p2) + y[1];
+                        let v = turn(y[2], p2) - y[3];
+                        let s = turn(y[4], p2) + y[5];
+                        let t = y[7] - turn(y[6], p2);
+                        for p3 in 0..4 {
+                            let a = turn(u, p3) + v;
+                            let b = turn(s, p3) + t;
+                            for p4 in 0..4 {
+                                out[(p2 | p3 << 2 | p4 << 4) as usize] = turn(a, p4) + b;
+                            }
                         }
                     }
                 }
@@ -123,27 +130,13 @@ impl Codebook {
 
     #[must_use]
     pub fn decide(&self, bank: &[Complex<f32>], symbol: usize) -> u32 {
-        let mut best = (0u32, f32::NEG_INFINITY);
+        let words = &bank[..self.words.len()];
         let odd_offset = 2 * (symbol as u32 & 1);
-        for (word, &r) in bank.iter().take(self.words.len()).enumerate() {
-            let bound = r.re.abs().max(r.im.abs());
-            if bound <= best.1 {
-                continue;
-            }
-            let base = (word as u32) << 2;
-            for q in 0..4u32 {
-                let metric = match (q + odd_offset) & 3 {
-                    0 => r.re,
-                    1 => r.im,
-                    2 => -r.re,
-                    _ => -r.im,
-                };
-                if metric > best.1 {
-                    best = (base | q, metric);
-                }
-            }
+        #[cfg(target_arch = "aarch64")]
+        if words.len() >= 4 {
+            return decide_neon(words, odd_offset);
         }
-        best.0
+        decide_scalar(words, odd_offset)
     }
 
     #[must_use]
@@ -190,6 +183,172 @@ fn turn(z: Complex<f32>, n: u32) -> Complex<f32> {
         1 => Complex::new(z.im, -z.re),
         2 => -z,
         _ => Complex::new(-z.im, z.re),
+    }
+}
+
+fn decide_scalar(words: &[Complex<f32>], odd_offset: u32) -> u32 {
+    let mut best = (0u32, f32::NEG_INFINITY);
+    for (word, &r) in words.iter().enumerate() {
+        let bound = r.re.abs().max(r.im.abs());
+        if bound <= best.1 {
+            continue;
+        }
+        let base = (word as u32) << 2;
+        for q in 0..4u32 {
+            let metric = match (q + odd_offset) & 3 {
+                0 => r.re,
+                1 => r.im,
+                2 => -r.re,
+                _ => -r.im,
+            };
+            if metric > best.1 {
+                best = (base | q, metric);
+            }
+        }
+    }
+    best.0
+}
+
+#[cfg(target_arch = "aarch64")]
+fn decide_neon(words: &[Complex<f32>], odd_offset: u32) -> u32 {
+    use std::arch::aarch64::{vabsq_f32, vld2q_f32, vmaxq_f32, vmaxvq_f32};
+    let mut best = (0u32, f32::NEG_INFINITY);
+    let mut i = 0;
+    let ptr = words.as_ptr().cast::<f32>();
+    while i + 4 <= words.len() {
+        let bound = unsafe {
+            let v = vld2q_f32(ptr.add(2 * i));
+            vmaxvq_f32(vmaxq_f32(vabsq_f32(v.0), vabsq_f32(v.1)))
+        };
+        if bound > best.1 {
+            for k in 0..4 {
+                let r = words[i + k];
+                if r.re.abs().max(r.im.abs()) <= best.1 {
+                    continue;
+                }
+                let base = ((i + k) as u32) << 2;
+                for q in 0..4u32 {
+                    let metric = match (q + odd_offset) & 3 {
+                        0 => r.re,
+                        1 => r.im,
+                        2 => -r.re,
+                        _ => -r.im,
+                    };
+                    if metric > best.1 {
+                        best = (base | q, metric);
+                    }
+                }
+            }
+        }
+        i += 4;
+    }
+    for (offset, &r) in words[i..].iter().enumerate() {
+        if r.re.abs().max(r.im.abs()) <= best.1 {
+            continue;
+        }
+        let base = ((i + offset) as u32) << 2;
+        for q in 0..4u32 {
+            let metric = match (q + odd_offset) & 3 {
+                0 => r.re,
+                1 => r.im,
+                2 => -r.re,
+                _ => -r.im,
+            };
+            if metric > best.1 {
+                best = (base | q, metric);
+            }
+        }
+    }
+    best.0
+}
+
+#[cfg(target_arch = "aarch64")]
+fn correlate_bits8_neon(y: &[Complex<f32>; CHIPS], out: &mut [Complex<f32>]) {
+    use std::arch::aarch64::{
+        float32x4_t, float32x4x2_t, vaddq_f32, vdupq_n_f32, vld1q_f32, vst2q_f32, vsubq_f32,
+    };
+    #[inline(always)]
+    unsafe fn turns(z: Complex<f32>) -> (float32x4_t, float32x4_t) {
+        let re = [z.re, z.im, -z.re, -z.im];
+        let im = [z.im, -z.re, -z.im, z.re];
+        unsafe { (vld1q_f32(re.as_ptr()), vld1q_f32(im.as_ptr())) }
+    }
+    #[inline(always)]
+    unsafe fn store_p4(
+        dst: *mut f32,
+        p3: usize,
+        a_re: float32x4_t,
+        a_im: float32x4_t,
+        b_re: float32x4_t,
+        b_im: float32x4_t,
+    ) {
+        let base = p3 << 2;
+        unsafe {
+            vst2q_f32(
+                dst.add(2 * base),
+                float32x4x2_t(vaddq_f32(b_re, a_re), vaddq_f32(b_im, a_im)),
+            );
+            vst2q_f32(
+                dst.add(2 * (base | 0x10)),
+                float32x4x2_t(vaddq_f32(b_re, a_im), vsubq_f32(b_im, a_re)),
+            );
+            vst2q_f32(
+                dst.add(2 * (base | 0x20)),
+                float32x4x2_t(vsubq_f32(b_re, a_re), vsubq_f32(b_im, a_im)),
+            );
+            vst2q_f32(
+                dst.add(2 * (base | 0x30)),
+                float32x4x2_t(vsubq_f32(b_re, a_im), vaddq_f32(b_im, a_re)),
+            );
+        }
+    }
+    unsafe {
+        let (t0_re, t0_im) = turns(y[0]);
+        let (t2_re, t2_im) = turns(y[2]);
+        let (t4_re, t4_im) = turns(y[4]);
+        let (t6_re, t6_im) = turns(y[6]);
+        let u_re = vaddq_f32(t0_re, vdupq_n_f32(y[1].re));
+        let u_im = vaddq_f32(t0_im, vdupq_n_f32(y[1].im));
+        let v_re = vsubq_f32(t2_re, vdupq_n_f32(y[3].re));
+        let v_im = vsubq_f32(t2_im, vdupq_n_f32(y[3].im));
+        let s_re = vaddq_f32(t4_re, vdupq_n_f32(y[5].re));
+        let s_im = vaddq_f32(t4_im, vdupq_n_f32(y[5].im));
+        let t_re = vsubq_f32(vdupq_n_f32(y[7].re), t6_re);
+        let t_im = vsubq_f32(vdupq_n_f32(y[7].im), t6_im);
+        let dst = out.as_mut_ptr().cast::<f32>();
+
+        store_p4(
+            dst,
+            0,
+            vaddq_f32(v_re, u_re),
+            vaddq_f32(v_im, u_im),
+            vaddq_f32(t_re, s_re),
+            vaddq_f32(t_im, s_im),
+        );
+        store_p4(
+            dst,
+            1,
+            vaddq_f32(v_re, u_im),
+            vsubq_f32(v_im, u_re),
+            vaddq_f32(t_re, s_im),
+            vsubq_f32(t_im, s_re),
+        );
+        store_p4(
+            dst,
+            2,
+            vsubq_f32(v_re, u_re),
+            vsubq_f32(v_im, u_im),
+            vsubq_f32(t_re, s_re),
+            vsubq_f32(t_im, s_im),
+        );
+        store_p4(
+            dst,
+            3,
+            vsubq_f32(v_re, u_im),
+            vaddq_f32(v_im, u_re),
+            vsubq_f32(t_re, s_im),
+            vaddq_f32(t_im, s_re),
+        );
     }
 }
 

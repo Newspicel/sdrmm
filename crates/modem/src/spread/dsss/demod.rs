@@ -111,7 +111,7 @@ impl DsssDemod {
                 let Some(raw) = self.despread(acquisition.origin, index) else {
                     return;
                 };
-                out.push(acquisition.anchor.correct(index, raw));
+                out.push(raw * acquisition.anchor.factor(index));
             }
             return;
         };
@@ -127,7 +127,7 @@ impl DsssDemod {
             let early = self.despread_at(origin + timing.early(), index).norm_sqr();
             let late = self.despread_at(origin + timing.late(), index).norm_sqr();
             timing.update(early, late);
-            out.push(carrier.advance(acquisition.anchor.correct(index, raw), table));
+            out.push(carrier.advance(raw * acquisition.anchor.factor(index), table));
         }
     }
 
@@ -142,9 +142,41 @@ impl DsssDemod {
     pub fn despread_at(&self, origin: f64, symbol: usize) -> Complex<f32> {
         let n = self.params.chips_per_symbol();
         let sps = self.params.shaper.sps();
+        let chips = self.params.pn.chips();
+        let start = origin + (symbol * n * sps) as f64;
+        if start.is_finite() && start >= 1.0 && n > 0 {
+            let base = start.floor() as usize;
+            let last = base + (n - 1) * sps;
+            if last + 2 < self.filtered.len() {
+                let mu = (start - base as f64) as f32;
+                let m1 = mu - 1.0;
+                let m2 = mu - 2.0;
+                let p1 = mu + 1.0;
+                let w0 = -mu * m1 * m2 * (1.0 / 6.0);
+                let w1 = p1 * m1 * m2 * 0.5;
+                let w2 = -p1 * mu * m2 * 0.5;
+                let w3 = p1 * mu * m1 * (1.0 / 6.0);
+                let mut re = 0.0f32;
+                let mut im = 0.0f32;
+                let mut at = base;
+                for &code in chips {
+                    let s0 = self.filtered[at - 1];
+                    let s1 = self.filtered[at];
+                    let s2 = self.filtered[at + 1];
+                    let s3 = self.filtered[at + 2];
+                    let yr = s0.re * w0 + s1.re * w1 + s2.re * w2 + s3.re * w3;
+                    let yi = s0.im * w0 + s1.im * w1 + s2.im * w2 + s3.im * w3;
+                    re += yr * code;
+                    im += yi * code;
+                    at += sps;
+                }
+                let scale = (n as f32).sqrt().recip();
+                return Complex::new(re * scale, im * scale);
+            }
+        }
         let mut acc = Complex::new(0.0f64, 0.0);
-        for (c, &code) in self.params.pn.chips().iter().enumerate() {
-            let y = sample_at(&self.filtered, origin + ((symbol * n + c) * sps) as f64);
+        for (c, &code) in chips.iter().enumerate() {
+            let y = sample_at(&self.filtered, start + (c * sps) as f64);
             acc += widen(y) * f64::from(code);
         }
         narrow(acc * (n as f64).sqrt().recip())
@@ -155,15 +187,22 @@ impl DsssDemod {
         let n = self.params.chips_per_symbol();
         let sps = self.params.shaper.sps();
         let chips = self.params.pn.chips();
-        let mut re = 0.0f64;
-        let mut im = 0.0f64;
-        for (c, &code) in chips.iter().enumerate() {
-            let &y = self.filtered.get(origin + (symbol * n + c) * sps)?;
-            re += f64::from(code) * f64::from(y.re);
-            im += f64::from(code) * f64::from(y.im);
+        let start = origin + symbol * n * sps;
+        let last = start.checked_add(n.checked_sub(1)?.checked_mul(sps)?)?;
+        if last >= self.filtered.len() {
+            return None;
         }
-        let scale = (n as f64).sqrt().recip();
-        Some(Complex::new((re * scale) as f32, (im * scale) as f32))
+        let mut re = 0.0f32;
+        let mut im = 0.0f32;
+        let mut at = start;
+        for &code in chips {
+            let y = self.filtered[at];
+            re += code * y.re;
+            im += code * y.im;
+            at += sps;
+        }
+        let scale = (n as f32).sqrt().recip();
+        Some(Complex::new(re * scale, im * scale))
     }
 
     pub fn llrs(&self, points: &[Complex<f32>], table: &Constellation, out: &mut [Llr]) {

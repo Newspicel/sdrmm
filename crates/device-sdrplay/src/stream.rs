@@ -157,9 +157,7 @@ impl Slot {
     fn deliver(&mut self, xi: &[i16], xq: &[i16]) {
         for (xi, xq) in xi.chunks(MAX_CALLBACK).zip(xq.chunks(MAX_CALLBACK)) {
             self.out.clear();
-            self.out.extend(xi.iter().zip(xq).map(|(&i, &q)| {
-                Sample::new(f32::from(i) * SAMPLE_SCALE, f32::from(q) * SAMPLE_SCALE)
-            }));
+            sdrmm_device::extend_i16_planar(xi, xq, SAMPLE_SCALE, &mut self.out);
             self.sink.push(&self.out);
         }
     }
