@@ -21,7 +21,7 @@ export interface Local {
 
 const SITE = "https://sdrmm.com";
 const LINKS = [
-  { label: "SDR--", href: SITE },
+  { label: "SDRmm", href: SITE },
   { label: "Source", href: "https://github.com/Newspicel/sdrmm" },
   { label: "Imprint", href: `${SITE}/imprint` },
   { label: "Privacy", href: `${SITE}/privacy` },
