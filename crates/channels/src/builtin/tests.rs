@@ -657,6 +657,8 @@ fn only_the_modes_with_an_encoder_transmit() {
             "am",
             "wfm",
             "ssb",
+            "dmr",
+            "dmr_data",
             "aprs",
             "rtty",
             "psk",

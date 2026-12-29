@@ -50,7 +50,6 @@ sdrmm-channels = { workspace = true, features = ["fixtures"] }
 sdrmm-codec = { workspace = true, features = ["testutil"] }
 sdrmm-aviation = { workspace = true, features = ["testing"] }
 sdrmm-media = { workspace = true, features = ["testing"] }
-blip25-vocoder = { workspace = true, features = ["encode"] }
 codec2.workspace = true
 xng-mode-hfdl.workspace = true
 xng-mode-aero.workspace = true

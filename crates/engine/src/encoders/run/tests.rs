@@ -152,6 +152,21 @@ fn audio_that_arrives_late_is_bridged_with_silence() {
 }
 
 #[test]
+fn a_tail_past_the_speech_is_not_owed_as_silence() {
+    let carrier = Carrier::default();
+    let left = carrier.left.clone();
+    let mut run = run_at(RATE, carrier);
+    let start = run.started;
+    run.obey(Command::Payload(TxPayload::Audio(vec![0.0; 4_800])), start);
+    settle(&mut run, start + TICK);
+    *left.lock().expect("left") += 48_000;
+    let quiet = start + HANG + Duration::from_millis(200);
+    settle(&mut run, quiet);
+    assert!(run.on_air && run.flowing, "the tail is still going out");
+    assert_eq!(run.voiced as i64, 0);
+}
+
+#[test]
 fn audio_keeps_its_own_clock_under_a_faster_baseband() {
     const RAISE: usize = 5;
     let carrier = Carrier::default();

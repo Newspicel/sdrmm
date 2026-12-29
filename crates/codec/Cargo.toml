@@ -16,7 +16,7 @@ workspace = true
 ## Offer hardware vocoder chips; the host installs them with `voice::chip::install_vocoder_chips`.
 vocoder-chip = []
 ## Encoded tone frames for decoder tests.
-testutil = ["blip25-vocoder/encode"]
+testutil = []
 
 [dependencies]
 sdrmm-dsp.workspace = true
@@ -30,6 +30,5 @@ symphonia-bundle-mp3.workspace = true
 
 [dev-dependencies]
 sdrmm-test-support.workspace = true
-blip25-vocoder = { workspace = true, features = ["encode"] }
 # The reference our Codec 2 decoder is held to, sample for sample.
 codec2.workspace = true

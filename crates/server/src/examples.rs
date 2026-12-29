@@ -119,6 +119,12 @@ static EXAMPLES: &[Example] = &[
         body: packed_data!("examples/fm-transceiver.json"),
     },
     Example {
+        id: "dmr-transceiver",
+        name: "DMR transceiver",
+        description: "Talk, listen and send texts to DMR radios on 70 cm.",
+        body: packed_data!("examples/dmr-transceiver.json"),
+    },
+    Example {
         id: "fm-broadcast",
         name: "FM broadcast",
         description: "Plays an audio file as broadcast FM and listens to it.",
@@ -314,6 +320,7 @@ mod tests {
         assert_eq!(needs("network-feed"), (1, 0, 0));
         assert_eq!(needs("vor-fix"), (1, 0, 0));
         assert_eq!(needs("fm-transceiver"), (1, 0, 0));
+        assert_eq!(needs("dmr-transceiver"), (1, 0, 0));
         assert_eq!(needs("fm-broadcast"), (1, 0, 0));
         assert_eq!(needs("aprs-beacon"), (1, 0, 0));
         assert_eq!(needs("keyboard-modes"), (1, 0, 0));

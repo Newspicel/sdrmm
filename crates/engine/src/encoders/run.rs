@@ -355,7 +355,7 @@ impl Run {
         self.block[keyed * streams..].fill(Sample::new(0.0, 0.0));
         let lead = (self.lead_s() * self.rate) as usize;
         if self.flowing {
-            self.voiced -= keyed as f64;
+            self.voiced = (self.voiced - keyed as f64).max(0.0);
         }
         if keyed < want {
             self.flowing = false;

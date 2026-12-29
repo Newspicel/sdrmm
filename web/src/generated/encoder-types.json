@@ -313,6 +313,474 @@
       }
     },
     {
+      "type_id": "dmr",
+      "name": "DMR",
+      "summary": "DMR digital voice",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 12500.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 125.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": -3.5
+          },
+          {
+            "offset_hz": 9750.0,
+            "limit_db": -29.0
+          },
+          {
+            "offset_hz": 31250.0,
+            "limit_db": -29.0
+          }
+        ]
+      },
+      "streams": 1,
+      "input": "audio",
+      "settings": [
+        {
+          "key": "mode",
+          "label": "Mode",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "simplex",
+                "label": "Simplex",
+                "title": "Straight to other radios"
+              },
+              {
+                "value": "dual_slot",
+                "label": "Dual slot",
+                "title": "Straight to other radios, two calls on one frequency"
+              },
+              {
+                "value": "repeater",
+                "label": "Repeater",
+                "title": "As a repeater's output, heard by radios on its channel"
+              }
+            ]
+          }
+        },
+        {
+          "key": "slot",
+          "label": "Slot",
+          "title": "TDMA time slot to send on",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "one",
+                "label": "TS1"
+              },
+              {
+                "value": "two",
+                "label": "TS2"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "mode",
+              "any_of": [
+                "dual_slot",
+                "repeater"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "color_code",
+          "label": "Color code",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 15.0,
+            "step": 1.0
+          }
+        },
+        {
+          "key": "my_id",
+          "label": "My ID",
+          "title": "Your DMR ID. Nothing is sent without one.",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 16776415.0,
+            "step": 1.0
+          }
+        },
+        {
+          "key": "call",
+          "label": "Call",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "group",
+                "label": "Group"
+              },
+              {
+                "value": "private",
+                "label": "Private"
+              },
+              {
+                "value": "all",
+                "label": "All"
+              }
+            ]
+          }
+        },
+        {
+          "key": "to",
+          "label": "To",
+          "title": "Talkgroup or radio ID",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 16777215.0,
+            "step": 1.0
+          },
+          "when": [
+            {
+              "key": "call",
+              "any_of": [
+                "group",
+                "private"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "alias",
+          "label": "Alias",
+          "title": "Name shown on the other radio",
+          "control": {
+            "type": "text",
+            "placeholder": "Call sign",
+            "optional": false,
+            "secret": false,
+            "max_len": 31
+          }
+        },
+        {
+          "key": "privacy",
+          "label": "Privacy",
+          "title": "Voice encryption. Not allowed on amateur bands.",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "off",
+                "label": "Off"
+              },
+              {
+                "value": "basic",
+                "label": "Basic",
+                "title": "Motorola Basic Privacy, a 4 hex digit key"
+              },
+              {
+                "value": "enhanced",
+                "label": "Enhanced",
+                "title": "ARC4 (10 hex digits), AES-128 (32) or AES-256 (64)"
+              }
+            ]
+          }
+        },
+        {
+          "key": "key_id",
+          "label": "Key ID",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 255.0,
+            "step": 1.0
+          },
+          "when": [
+            {
+              "key": "privacy",
+              "any_of": [
+                "enhanced"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "key",
+          "label": "Key",
+          "title": "Basic 4 hex digits, ARC4 10, AES 32 or 64",
+          "control": {
+            "type": "text",
+            "placeholder": "hex digits",
+            "optional": false,
+            "secret": true,
+            "max_len": 64
+          },
+          "when": [
+            {
+              "key": "privacy",
+              "any_of": [
+                "basic",
+                "enhanced"
+              ]
+            }
+          ]
+        }
+      ],
+      "defaults": {
+        "alias": "",
+        "call": "group",
+        "color_code": 1,
+        "key": "",
+        "key_id": 1,
+        "mode": "simplex",
+        "my_id": 0,
+        "privacy": "off",
+        "slot": "one",
+        "to": 9
+      }
+    },
+    {
+      "type_id": "dmr_data",
+      "name": "DMR data",
+      "summary": "DMR text, call alert and radio check",
+      "rate_hz": 48000.0,
+      "bandwidth_hz": 12500.0,
+      "mask": {
+        "center_hz": 0.0,
+        "reference_hz": 125.0,
+        "points": [
+          {
+            "offset_hz": 0.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": 0.0
+          },
+          {
+            "offset_hz": 6250.0,
+            "limit_db": -3.5
+          },
+          {
+            "offset_hz": 9750.0,
+            "limit_db": -29.0
+          },
+          {
+            "offset_hz": 31250.0,
+            "limit_db": -29.0
+          }
+        ]
+      },
+      "streams": 1,
+      "input": "message",
+      "message": [
+        {
+          "key": "kind",
+          "label": "Send",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "text",
+                "label": "Text"
+              },
+              {
+                "value": "call_alert",
+                "label": "Call alert",
+                "title": "Asks a radio's user to call back"
+              },
+              {
+                "value": "radio_check",
+                "label": "Radio check",
+                "title": "Asks a radio whether it is on"
+              }
+            ]
+          },
+          "fallback": "text"
+        },
+        {
+          "key": "call",
+          "label": "Call",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "group",
+                "label": "Group"
+              },
+              {
+                "value": "private",
+                "label": "Private"
+              },
+              {
+                "value": "all",
+                "label": "All"
+              }
+            ]
+          },
+          "fallback": "group",
+          "when": [
+            {
+              "key": "kind",
+              "any_of": [
+                "text"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "to",
+          "label": "To",
+          "title": "Talkgroup or radio ID",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 16777215.0,
+            "step": 1.0
+          },
+          "fallback": 9
+        },
+        {
+          "key": "format",
+          "label": "Format",
+          "title": "Text service the other radio is set to",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "motorola",
+                "label": "Motorola",
+                "title": "TMS over UDP 4007, called M-SMS on many radios"
+              },
+              {
+                "value": "standard",
+                "label": "DMR standard",
+                "title": "ETSI TS 102 361-3 text"
+              }
+            ]
+          },
+          "fallback": "motorola",
+          "when": [
+            {
+              "key": "kind",
+              "any_of": [
+                "text"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "text",
+          "label": "Text",
+          "control": {
+            "type": "text",
+            "optional": false,
+            "secret": false,
+            "max_len": 140
+          },
+          "fallback": "",
+          "when": [
+            {
+              "key": "kind",
+              "any_of": [
+                "text"
+              ]
+            }
+          ]
+        }
+      ],
+      "settings": [
+        {
+          "key": "mode",
+          "label": "Mode",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "simplex",
+                "label": "Simplex",
+                "title": "Straight to other radios"
+              },
+              {
+                "value": "dual_slot",
+                "label": "Dual slot",
+                "title": "Straight to other radios, two calls on one frequency"
+              },
+              {
+                "value": "repeater",
+                "label": "Repeater",
+                "title": "As a repeater's output, heard by radios on its channel"
+              }
+            ]
+          }
+        },
+        {
+          "key": "slot",
+          "label": "Slot",
+          "title": "TDMA time slot to send on",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "one",
+                "label": "TS1"
+              },
+              {
+                "value": "two",
+                "label": "TS2"
+              }
+            ]
+          },
+          "when": [
+            {
+              "key": "mode",
+              "any_of": [
+                "dual_slot",
+                "repeater"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "color_code",
+          "label": "Color code",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 15.0,
+            "step": 1.0
+          }
+        },
+        {
+          "key": "my_id",
+          "label": "My ID",
+          "title": "Your DMR ID. Nothing is sent without one.",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 16776415.0,
+            "step": 1.0
+          }
+        }
+      ],
+      "defaults": {
+        "color_code": 1,
+        "mode": "simplex",
+        "my_id": 0,
+        "slot": "one"
+      }
+    },
+    {
       "type_id": "aprs",
       "name": "APRS",
       "summary": "APRS packets",

@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub mod chip;
+pub mod encode;
 
 use chip::{ChipFrame, ChipHealth, ChipLink, ChipRate, MAX_CHIP_FRAME_BYTES};
 

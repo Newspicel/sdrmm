@@ -6,7 +6,7 @@ Remove an item once it ships.
 
 Already there: a Transmitter node armed by hand, fed by an encoder (NFM, WFM, AM, SSB voice from a
 Microphone, an audio file or a channel's audio, APRS, RTTY, PSK and CW text, FT8 and FT4 messages, waveforms,
-ISM pulse trains, plugin encoders), by a channel's baseband or by a lane, on HackRF, AD936x/Pluto,
+ISM pulse trains, DMR voice and data, plugin encoders), by a channel's baseband or by a lane, on HackRF, AD936x/Pluto,
 Soapy and the virtual radios. Level, timeout, on-air state, occupied width, an emission mask
 readout, a PTT key and VOX included. A Transmit array steers one transmitter across a
 radio's transmit lanes, with nulls and a probe calibration, and carries the two streams of a

@@ -42,7 +42,6 @@ pub(crate) fn fragment(frame: &[Soft; 72]) -> Fragment {
     FRAGMENT_PLACES.map(|place| frame[place])
 }
 
-#[cfg(any(test, feature = "synth"))]
 pub(crate) fn with_fragment(u3: u16, fragment: u8) -> u16 {
     (0..FRAGMENT_BITS).fold(u3 & !0xF, |acc, bit| {
         acc | u16::from(fragment >> (FRAGMENT_BITS - 1 - bit) & 1) << bit
@@ -64,7 +63,6 @@ fn gather(fragments: &[[Fragment; FRAMES_PER_BURST]]) -> [Soft; STREAM_BITS] {
     stream
 }
 
-#[cfg(any(test, feature = "synth"))]
 fn scatter(bits: u64, fragments: &mut [[u8; FRAMES_PER_BURST]]) {
     let mut shift = 36;
     for frame in 0..FRAMES_PER_BURST {
@@ -116,7 +114,6 @@ impl LateEntry {
 }
 
 /// The fragments a transmitter spreads `mi` over, burst by burst, frame by frame.
-#[cfg(any(test, feature = "synth"))]
 pub(crate) fn fragments(mi: u32) -> [[u8; FRAMES_PER_BURST]; BURSTS] {
     let data = u64::from(mi) << FRAGMENT_BITS | u64::from(crc4(mi));
     let mut parity = 0u64;

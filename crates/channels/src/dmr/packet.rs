@@ -3,30 +3,30 @@
 use sdrmm_dsp::field_msb;
 use sdrmm_wire::DvFrame;
 
-const FORMAT_UNCONFIRMED: u8 = 2;
+pub(crate) const FORMAT_UNCONFIRMED: u8 = 2;
 const FORMAT_CONFIRMED: u8 = 3;
 
-const SAP_UDP_IP_COMPRESSED: u8 = 3;
-const SAP_IP_PACKET_DATA: u8 = 4;
+pub(crate) const SAP_UDP_IP_COMPRESSED: u8 = 3;
+pub(crate) const SAP_IP_PACKET_DATA: u8 = 4;
 
 const PORT_LRRP: u16 = 4001;
 const PORT_LOCATION_INTERFACE: u16 = 4004;
 const PORT_ARS: u16 = 4005;
-const PORT_TMS: u16 = 4007;
+pub(crate) const PORT_TMS: u16 = 4007;
 const PORT_TEXT_UTF16BE: u16 = 5016;
 
 const PORT_ID_EXTENDED: u8 = 0;
-const PORT_ID_TEXT_UTF16BE: u8 = 1;
+pub(crate) const PORT_ID_TEXT_UTF16BE: u8 = 1;
 const PORT_ID_LOCATION_INTERFACE: u8 = 2;
 
 const CONFIRMED_BLOCK_HEADER: usize = 2;
-const PACKET_CRC_OCTETS: usize = 4;
+pub(crate) const PACKET_CRC_OCTETS: usize = 4;
 const CRC9_POLY: u16 = 0x059;
 const DBSN_BITS: u32 = 7;
 
-const IPV4_MIN_HEADER: usize = 20;
-const UDP_HEADER: usize = 8;
-const PROTOCOL_UDP: u8 = 17;
+pub(crate) const IPV4_MIN_HEADER: usize = 20;
+pub(crate) const UDP_HEADER: usize = 8;
+pub(crate) const PROTOCOL_UDP: u8 = 17;
 
 const COMPRESSED_HEADER: usize = 5;
 

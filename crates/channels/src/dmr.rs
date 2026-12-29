@@ -2,9 +2,12 @@ use sdrmm_decoder::voice::keys_field;
 use sdrmm_decoder::voice::with_vocoder;
 use sdrmm_dsp::field_msb;
 use sdrmm_wire::{FrameSync, LAND_MOBILE, SignalSignature, SyncPulse};
+mod air;
+mod encoder;
 mod model;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth;
+pub(crate) use encoder::{dmr_data_encoder, dmr_encoder};
 pub use model::*;
 use sdrmm_crypto::hex_bits;
 use sdrmm_decoder::registry::Native;
@@ -110,6 +113,11 @@ const PI_HEADER_MASK: u16 = 0x6969;
 const CSBK_MASK: u16 = 0xA5A5;
 const MBC_HEADER_MASK: u16 = 0xAAAA;
 const DATA_HEADER_MASK: u16 = 0xCCCC;
+
+const CSBK_PREAMBLE: u8 = 0x3D;
+const CSBK_CALL_ALERT: u8 = 0x1F;
+const CSBK_CALL_ALERT_ACK: u8 = 0x20;
+const CSBK_RADIO_CHECK: u8 = 0x24;
 
 const LC_BITS: usize = 72;
 const VOCODER_FRAME_BITS: usize = HALF_RATE_SOFT_BITS;
@@ -1333,6 +1341,9 @@ fn csbk_opcode_name(fid: u8, opcode: u8, tier_three: bool) -> String {
         (0, 57) => "move TSCC",
         (0, 61) => "preamble",
         (0x10, 25) => "Capacity Max ALOHA",
+        (0x10, CSBK_CALL_ALERT) => "call alert",
+        (0x10, CSBK_CALL_ALERT_ACK) => "call alert acknowledge",
+        (0x10, CSBK_RADIO_CHECK) => "radio check",
         (0x10, 33) => "Capacity Max voice channel update, open mode",
         (0x10, 34) => "Capacity Max voice channel update, advantage mode",
         (0x10, 0x3A) => "Capacity Plus system CSBK",
@@ -1394,6 +1405,18 @@ fn decode_vendor_csbk(frame: &mut DvFrame, fid: u8, opcode: u8, payload: &[bool]
             ));
         }
         (0x10, 33 | 34) => decode_capacity_max_update(frame, opcode, payload),
+        (0x10, CSBK_CALL_ALERT | CSBK_CALL_ALERT_ACK | CSBK_RADIO_CHECK) => {
+            let (first, second) = (field_msb(payload, 32, 24), field_msb(payload, 56, 24));
+            let answer = opcode == CSBK_RADIO_CHECK && !payload[16];
+            let (destination, source) = if answer {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            frame.group_call = Some(false);
+            frame.destination = Some(destination);
+            frame.source = Some(source);
+        }
         (0x10, 0x3A | 0x3E) => {
             frame.rest_channel = Some(field_msb(payload, 20, 4) as u16);
             if opcode == 0x3E {

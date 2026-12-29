@@ -36,6 +36,10 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 - **Text (RTTY / PSK / CW):** type **Text** and click **Send**. CW supports `<AR>`, `<SK>`, `<BT>` and **Farnsworth** spacing. PSK sends BPSK or QPSK (USB sense). Frequency is carrier (CW, PSK) or mark/space centre (RTTY).
 - **FT8 / FT4:** waits for the next matching UTC **Slot** and keys 0.5 s (FT8) or 0.3 s (FT4, with ramp) in. Set Transmitter to dial frequency and **Audio** to lowest tone. Long callsigns are hashed. Keep server clock on NTP. Wire the channel's `events` into the encoder and set **My call** and **My grid**: picking a decode fills in the reply and the opposite **Slot**. Nothing goes out until you press **Send**, and **Arm** drops what was sent before it. The encoder's `events` carry each contact once both reports and an RRR, RR73 or 73 have passed; give them a Decoder log of their own.
 - **Voice (NFM / WFM / AM / SSB):** `Microphone audio → Encoder → Transmitter → Device`. **Send** mode: **Push to talk** (`Space`), **Voice activity**, or **Continuous**. **In** picks the microphone. Mic opens only while wired to an armed transmitter. WFM is mono. Voice encoders run [Audio FX](channels.md#audio-fx) plus a modulation limiter. Wire another channel's `audio` for a squelch-keyed relay, or see [Voice chat](voice-chat.md).
+- **DMR voice:** as Voice, with **DMR** as the encoder. Set **My ID** first: nothing is sent without one.
+  - **Mode:** **Simplex**, **Dual slot** (direct, two calls on one frequency) or **Repeater** (a continuous two-slot downlink, heard by radios on a repeater channel). It cannot talk through someone else's repeater.
+  - **Privacy:** **Basic** or **Enhanced** (ARC4, AES-128, AES-256 by key length). Not allowed on amateur bands.
+- **DMR data:** sends a text, call alert or radio check. Set **Format** to the text service the other radio uses. Texts are never encrypted.
 - **Sound file:** `Audio file audio → Encoder → Transmitter → Device`. Arm, then press **Play**. Raise **Timeout** for files longer than 3 minutes.
 - **Waveform:** single tone, two tones, linear sweep, or band noise with ramped edges. Use **Play**/**Stop**. To transmit an IQ file, wire a Recording Device to Transmitter.
 - **ISM pulses (own devices, contained link):** OOK or 2-FSK. Replays logged ISM codes, custom pulse/gap lists (µs), or a de Bruijn sequence.
@@ -51,7 +55,7 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 
 | Encoder | Mask |
 |---|---|
-| NFM, APRS | SM.1541 land mobile 12.5 kHz, scaled to channel |
+| NFM, APRS, DMR | SM.1541 land mobile 12.5 kHz, scaled to channel |
 | AM, SSB | SM.1541 amateur (SSB centred on sideband) |
 | Others | SM.1541 generic 40 log around occupied width |
 

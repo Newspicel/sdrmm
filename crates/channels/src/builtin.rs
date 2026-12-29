@@ -229,6 +229,8 @@ pub fn encoders() -> Vec<Arc<dyn Encoder>> {
         Arc::new(crate::am::am_encoder()),
         Arc::new(crate::wfm::wfm_encoder()),
         Arc::new(crate::ssb::ssb_encoder()),
+        Arc::new(crate::dmr::dmr_encoder()),
+        Arc::new(crate::dmr::dmr_data_encoder()),
         Arc::new(crate::aprs::aprs_encoder()),
         Arc::new(crate::rtty::rtty_encoder()),
         Arc::new(crate::psk::psk_encoder()),

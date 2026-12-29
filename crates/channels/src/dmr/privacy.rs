@@ -1,8 +1,7 @@
 mod late_entry;
 pub(crate) use late_entry::fragment as late_entry_fragment;
 use late_entry::{Fragment, LateEntry};
-#[cfg(any(test, feature = "synth"))]
-pub(crate) use late_entry::{fragments as late_entry_fragments, with_fragment};
+use late_entry::{fragments as late_entry_fragments, with_fragment};
 
 use blip25_vocoder::halfrate::frame::{Frame, pack_natural, unpack_natural};
 
@@ -15,7 +14,8 @@ const SUPERFRAME_BYTES: usize = FRAMES_PER_SUPERFRAME * FRAME_BYTES;
 const ARC4_DROP: usize = 256;
 const AES_BLOCK: usize = 16;
 const FRAMES_PER_BURST: usize = 3;
-const MOTOROLA: u8 = 0x10;
+pub(crate) const MOTOROLA: u8 = 0x10;
+const DMRA: u8 = 0x20;
 const ALGORITHM_BITS: u8 = 0b111;
 const ALGORITHM_ARC4: u8 = 1;
 const ALGORITHM_AES_128: u8 = 4;
@@ -86,6 +86,11 @@ impl CipherKey {
             32 => Aes::new(&bytes).map(Self::Aes256),
             _ => None,
         }
+    }
+
+    /// The algorithm as a PI header names it.
+    pub(crate) fn air_algorithm(&self) -> u8 {
+        DMRA | self.algorithm()
     }
 
     pub(crate) fn algorithm(&self) -> u8 {
@@ -159,8 +164,7 @@ impl Keystream {
     }
 
     /// The message indicator of the superframe after this one.
-    #[cfg(any(test, feature = "synth"))]
-    pub(crate) fn next_message_indicator(&self) -> u32 {
+    fn next_message_indicator(&self) -> u32 {
         self.key.next_message_indicator(self.mi)
     }
 
@@ -168,6 +172,57 @@ impl Keystream {
     pub(crate) fn frame(&self, index: usize) -> [u8; FRAME_BYTES] {
         let at = index.min(FRAMES_PER_SUPERFRAME - 1) * FRAME_BYTES;
         std::array::from_fn(|i| self.stream[at + i])
+    }
+}
+
+/// Hides a call's vocoder frames in the order they are sent.
+pub(crate) enum Encipher {
+    Clear,
+    Basic(u16),
+    Keyed {
+        keystream: Box<Keystream>,
+        /// What the superframe on the air spreads for late entry.
+        fragments: [[u8; FRAMES_PER_BURST]; FRAMES_PER_SUPERFRAME / FRAMES_PER_BURST],
+        position: usize,
+    },
+}
+
+impl Encipher {
+    pub(crate) fn keyed(key: CipherKey, mi: u32) -> Self {
+        let keystream = Box::new(Keystream::new(key, mi));
+        Self::Keyed {
+            fragments: late_entry_fragments(keystream.next_message_indicator()),
+            keystream,
+            position: 0,
+        }
+    }
+
+    pub(crate) fn frame(&mut self, mut frame: [u8; FRAME_BYTES]) -> [u8; FRAME_BYTES] {
+        match self {
+            Self::Clear => {}
+            Self::Basic(key) => xor(&mut frame, basic_keystream(*key)),
+            Self::Keyed {
+                keystream,
+                fragments,
+                position,
+            } => {
+                if *position == FRAMES_PER_SUPERFRAME {
+                    keystream.next_superframe();
+                    *fragments = late_entry_fragments(keystream.next_message_indicator());
+                    *position = 0;
+                }
+                let at = *position;
+                *position += 1;
+                if frame != SILENCE {
+                    xor(&mut frame, keystream.frame(at));
+                    let mut info = unpack_natural(&frame);
+                    let fragment = fragments[at / FRAMES_PER_BURST][at % FRAMES_PER_BURST];
+                    info[3] = with_fragment(info[3], fragment);
+                    frame = pack_natural(&info);
+                }
+            }
+        }
+        frame
     }
 }
 

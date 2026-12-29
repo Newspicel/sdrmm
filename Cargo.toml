@@ -267,7 +267,7 @@ wgpu = { version = "31", default-features = false, features = ["std", "dx12", "m
 # Audio (libopus via vendored build, )
 opus = "0.4"
 opusic-sys = "0.7.9"
-blip25-vocoder = { version = "1.3", default-features = false, features = ["decode"] }
+blip25-vocoder = { version = "1.3", default-features = false, features = ["decode", "encode"] }
 codec2 = "0.3.1"
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "id3v1", "id3v2", "mp3", "pcm", "wav"] }
 symphonia-core = "0.6.1"
