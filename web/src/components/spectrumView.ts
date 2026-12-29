@@ -9,6 +9,7 @@ export const FULL_VIEW: SpectrumView = { start: 0, end: 1 };
 
 const MIN_WIDTH = 1 / 512;
 const WHEEL_ZOOM = 1.2;
+const PINCH_ZOOM_PER_PX = 0.01;
 
 export function viewWidth(view: SpectrumView): number {
   return view.end - view.start;
@@ -33,14 +34,22 @@ export function panView(view: SpectrumView, byScreenFraction: number): SpectrumV
 
 export function wheelView(
   view: SpectrumView,
-  wheel: WheelDelta,
+  wheel: WheelDelta & { ctrlKey?: boolean },
   at: number,
   widthPx: number,
 ): SpectrumView {
+  if (wheel.ctrlKey === true) {
+    return zoomView(view, at, pinchFactor(wheel.deltaY));
+  }
   if (verticalWheel(wheel)) {
     return zoomView(view, at, wheel.deltaY < 0 ? WHEEL_ZOOM : 1 / WHEEL_ZOOM);
   }
   return panView(view, wheel.deltaX / Math.max(1, widthPx));
+}
+
+function pinchFactor(deltaY: number): number {
+  const factor = Math.exp(-deltaY * PINCH_ZOOM_PER_PX);
+  return Math.min(WHEEL_ZOOM, Math.max(1 / WHEEL_ZOOM, factor));
 }
 
 export interface FingerPair {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxScrolls, movesCanvas, verticalWheel, type WheelBox } from "./wheel";
+import { boxScrolls, faceMayClaim, movesCanvas, verticalWheel, type WheelBox } from "./wheel";
 
 const wheel = (over: Partial<WheelBox> = {}): WheelBox => ({
   overflowX: "visible",
@@ -30,6 +30,17 @@ describe("movesCanvas", () => {
 
   it("claims the zoom modifier", () => {
     expect(movesCanvas(gesture({ metaKey: true }))).toBe(true);
+  });
+});
+
+describe("faceMayClaim", () => {
+  it("offers a face the plain wheel and the pinch", () => {
+    expect(faceMayClaim(gesture())).toBe(true);
+    expect(faceMayClaim(gesture({ ctrlKey: true }))).toBe(true);
+  });
+
+  it("keeps the zoom modifier for the canvas", () => {
+    expect(faceMayClaim(gesture({ metaKey: true }))).toBe(false);
   });
 });
 

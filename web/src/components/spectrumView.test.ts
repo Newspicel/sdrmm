@@ -86,6 +86,18 @@ describe("wheelView", () => {
     expect(wheelView(FULL_VIEW, { deltaX: 100, deltaY: 0 }, 0.5, 400)).toEqual(FULL_VIEW);
   });
 
+  it("zooms a pinch by how far the fingers moved", () => {
+    const closer = wheelView(zoomed, { deltaX: 0, deltaY: -5, ctrlKey: true }, 0.5, 400);
+    expect(viewWidth(closer)).toBeCloseTo(0.25 / Math.exp(0.05), 10);
+    const wider = wheelView(zoomed, { deltaX: 0, deltaY: 5, ctrlKey: true }, 0.5, 400);
+    expect(viewWidth(wider)).toBeCloseTo(0.25 * Math.exp(0.05), 10);
+  });
+
+  it("caps a pinch event at one wheel step", () => {
+    const view = wheelView(zoomed, { deltaX: 0, deltaY: -100, ctrlKey: true }, 0.5, 400);
+    expect(viewWidth(view)).toBeCloseTo(0.25 / 1.2, 10);
+  });
+
   it("treats a diagonal tie as a zoom", () => {
     const view = wheelView(FULL_VIEW, { deltaX: -50, deltaY: -50 }, 0.5, 400);
     expect(viewWidth(view)).toBeCloseTo(1 / 1.2, 10);

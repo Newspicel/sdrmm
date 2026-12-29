@@ -21,6 +21,11 @@ export function movesCanvas(gesture: WheelGesture): boolean {
   return gesture.ctrlKey || gesture.metaKey;
 }
 
+/** Browsers send a trackpad pinch as a wheel with `ctrlKey`, so a face may take that one too. */
+export function faceMayClaim(gesture: WheelGesture): boolean {
+  return !gesture.metaKey;
+}
+
 export function verticalWheel(wheel: WheelDelta): boolean {
   return Math.abs(wheel.deltaY) >= Math.abs(wheel.deltaX);
 }

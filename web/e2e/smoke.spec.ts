@@ -843,9 +843,17 @@ test.describe("the workspace", () => {
     await page.mouse.wheel(0, -200);
     expect(await transform()).toBe(held);
 
+    const reset = scope.getByRole("button", { name: /× · reset/ });
+    const magnified = await reset.innerText();
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, -200);
     await page.keyboard.up("Control");
+    await expect(reset).not.toHaveText(magnified);
+    expect(await transform()).toBe(held);
+
+    await page.keyboard.down("Meta");
+    await page.mouse.wheel(0, -200);
+    await page.keyboard.up("Meta");
     await expect.poll(transform).not.toBe(held);
 
     const panned = await transform();

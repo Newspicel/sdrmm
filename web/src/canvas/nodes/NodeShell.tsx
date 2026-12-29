@@ -44,7 +44,7 @@ import {
 import { Inspect } from "../inspector";
 import { togglePin } from "../rackPin";
 import { dropNodes } from "../remove";
-import { movesCanvas, wheelStaysOnFace } from "../wheel";
+import { faceMayClaim, wheelStaysOnFace } from "../wheel";
 import { AudioFxInspect, audioFxOf, withAudioFxBadge } from "./AudioFx";
 import { NodeName } from "./NodeName";
 import type { Anchors } from "./portAnchor";
@@ -476,7 +476,7 @@ function useWheelRouting(
       return;
     }
     const onWheel = (event: WheelEvent) => {
-      if (movesCanvas(event)) {
+      if (!faceMayClaim(event)) {
         return;
       }
       if (wheelStaysOnFace(event, host)) {
