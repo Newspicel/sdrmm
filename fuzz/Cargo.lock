@@ -1447,8 +1447,11 @@ name = "sdrmm-wire"
 version = "0.0.0"
 dependencies = [
  "jiff",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "url",
  "utoipa",

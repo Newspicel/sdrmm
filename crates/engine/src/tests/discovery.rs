@@ -240,6 +240,7 @@ fn soapy_hides_modules_a_plugin_claims() {
         None,
         1.0,
         crate::DevicePlugins::default().with_driver("claiming", Box::new(Claiming)),
+        None,
     );
     assert!(soapy_handled_natively(&registry).contains(&"lime".to_string()));
     assert!(
@@ -279,7 +280,7 @@ fn a_duplicate_backend_is_refused() {
         .with_driver("first", Box::new(Named(DeviceBackend::new("twin"))))
         .with_driver("second", Box::new(Named(DeviceBackend::new("twin"))))
         .with_driver("shadow", Box::new(Named(DeviceBackend::VIRTUAL)));
-    let registry = crate::registry(None, 1.0, plugins);
+    let registry = crate::registry(None, 1.0, plugins, None);
     let twins = registry
         .driver_ids()
         .into_iter()
@@ -309,7 +310,7 @@ fn a_broken_plugin_file_is_reported_and_the_rest_still_load() {
     std::fs::write(dir.join("notes.txt"), b"ignored").expect("other file");
     let plugins = crate::DevicePlugins::load(&dir)
         .with_driver("fine", Box::new(Named(DeviceBackend::new("fine"))));
-    let registry = crate::registry(None, 1.0, plugins);
+    let registry = crate::registry(None, 1.0, plugins, None);
     std::fs::remove_dir_all(&dir).expect("clean up");
     let broken = plugin_check(&registry, &file);
     assert_eq!(broken.status, sdrmm_wire::CheckStatus::Fail);

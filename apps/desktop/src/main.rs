@@ -66,6 +66,7 @@ fn run() -> Result<Exit> {
         Some(recordings.clone()),
         1.0,
         sdrmm_engine::DevicePlugins::load(&data_dir.join("plugins")),
+        Some(&data_dir),
     );
     let engine = Engine::with_registry(registry, Some(recordings));
     let _plugins = watch_plugins(&data_dir, &engine);

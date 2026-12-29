@@ -12,6 +12,10 @@ use std::{
 
 use crate::net::websocket::handshake;
 
+mod tls;
+
+pub use tls::TlsFront;
+
 /// How long a test waits for a backend to reach the state it is asserting on.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 

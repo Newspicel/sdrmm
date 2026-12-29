@@ -5,11 +5,11 @@ use std::{
 
 use sdrmm_device::{
     DeviceError,
-    net::{CONNECT_TIMEOUT, Incoming, WebSocket},
+    net::{CONNECT_TIMEOUT, Incoming, Pins, WebSocket},
 };
 
 use crate::proto::{
-    Address, Command, Event, Property, Tuner, as_bool, as_f64, as_list, as_u64, decode, flag,
+    Address, Command, Event, Login, Property, Tuner, as_bool, as_f64, as_list, as_u64, decode, flag,
 };
 
 /// How long the interrogation waits after the last answer before deciding the rest never came.
@@ -50,8 +50,69 @@ impl Snapshot {
     }
 }
 
-pub(crate) fn connect(address: &Address) -> Result<WebSocket, DeviceError> {
-    WebSocket::connect(&address.endpoint, crate::proto::PATH)
+pub(crate) fn connect(address: &Address, pins: &Pins) -> Result<WebSocket, DeviceError> {
+    let socket = WebSocket::connect_pinned(&address.endpoint, crate::proto::PATH, pins)?;
+    if let Some(login) = &address.login {
+        log_in(&socket, login).inspect_err(|_| socket.close())?;
+    }
+    Ok(socket)
+}
+
+fn log_in(socket: &WebSocket, login: &Login) -> Result<(), DeviceError> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut sent = false;
+    while Instant::now() < deadline {
+        let text = match socket.next(POLL) {
+            Incoming::Text(text) => text,
+            Incoming::Binary(_) | Incoming::Idle => continue,
+            Incoming::Ended => {
+                return Err(DeviceError::Io(format!(
+                    "the SDRconnect login: {}",
+                    socket.failure().reason
+                )));
+            }
+        };
+        match decode(&text) {
+            Ok(asked) if asked.event == Event::AuthRequest => {
+                if sent {
+                    return Err(rejected());
+                }
+                send(socket, &[Command::LogIn(login.clone())], Tuner::Primary)?;
+                sent = true;
+            }
+            Ok(answer) if answer.event == Event::AuthStatus => return admitted(&answer.value),
+            _ => {}
+        }
+    }
+    Err(DeviceError::Io(format!(
+        "the server did not {} within {} s",
+        if sent {
+            "answer the login"
+        } else {
+            "ask for a login"
+        },
+        CONNECT_TIMEOUT.as_secs()
+    )))
+}
+
+/// The specification names `auth_status` but not its values, so one this cannot read is logged
+/// and left to the next request to settle.
+fn admitted(status: &str) -> Result<(), DeviceError> {
+    match as_bool(status) {
+        Some(true) => Ok(()),
+        Some(false) => Err(rejected()),
+        None => {
+            tracing::warn!(
+                status,
+                "SDRconnect answered the login with an unknown status"
+            );
+            Ok(())
+        }
+    }
+}
+
+fn rejected() -> DeviceError {
+    DeviceError::PermissionDenied("the server refused the user or password".to_string())
 }
 
 pub(crate) fn send(
@@ -87,6 +148,11 @@ pub(crate) fn interrogate(socket: &WebSocket, tuner: Tuner) -> Result<Snapshot, 
         let known = snapshot.0.len();
         match socket.next(POLL) {
             Incoming::Text(text) => match decode(&text) {
+                Ok(asked) if asked.event == Event::AuthRequest => {
+                    return Err(DeviceError::PermissionDenied(
+                        "the server asks for a login; use wss://user:password@host".to_string(),
+                    ));
+                }
                 Ok(notification)
                     if notification.tuner == tuner
                         && matches!(
@@ -153,6 +219,16 @@ mod tests {
             "an empty answer is no answer"
         );
         assert_eq!(snapshot.count(Property::LnaState), None);
+    }
+
+    #[test]
+    fn only_a_clear_no_is_a_refused_login() {
+        assert!(admitted("true").is_ok());
+        assert!(matches!(
+            admitted("False"),
+            Err(DeviceError::PermissionDenied(_))
+        ));
+        assert!(admitted("welcome").is_ok());
     }
 
     #[test]

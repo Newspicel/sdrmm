@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     DeviceError, StreamFailure, lock,
-    net::{CONNECT_TIMEOUT, Connection, Endpoint, Read, SocketStop},
+    net::{CONNECT_TIMEOUT, Connection, Endpoint, Pins, Read, SocketStop, pinned},
     pool::{Block, BlockPool},
 };
 
@@ -80,9 +80,33 @@ pub struct WebSocket {
 impl WebSocket {
     /// Dials `endpoint` and completes the upgrade to `path`, or reports why it is not a WebSocket.
     pub fn connect(endpoint: &Endpoint, path: &str) -> Result<Self, DeviceError> {
+        Self::connect_by(endpoint, path, Connection::dial)
+    }
+
+    /// Like [`Self::connect`], but takes a certificate nobody vouches for on first use and holds
+    /// the server to its key from then on.
+    pub fn connect_pinned(
+        endpoint: &Endpoint,
+        path: &str,
+        pins: &Pins,
+    ) -> Result<Self, DeviceError> {
+        Self::connect_by(endpoint, path, |server| {
+            if server.secure() {
+                pinned::dial(server, pins)
+            } else {
+                Connection::dial(server)
+            }
+        })
+    }
+
+    fn connect_by(
+        endpoint: &Endpoint,
+        path: &str,
+        dial: impl Fn(&Endpoint) -> Result<Connection, DeviceError>,
+    ) -> Result<Self, DeviceError> {
         let mut target = (endpoint.clone(), path.to_string());
         for _ in 0..=MAX_REDIRECTS {
-            let connection = Connection::dial(&target.0)?;
+            let connection = dial(&target.0)?;
             let key = handshake::nonce();
             connection.send(&handshake::request(&target.0.authority(), &target.1, &key))?;
             match Self::upgrade(&connection, &key)? {

@@ -4,25 +4,51 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use rustls::{ClientConfig, ClientConnection, pki_types::ServerName};
-use rustls_platform_verifier::BuilderVerifierExt;
+use rustls::{
+    ClientConfig, ClientConnection, client::danger::ServerCertVerifier, crypto::CryptoProvider,
+    pki_types::ServerName,
+};
+use rustls_platform_verifier::{BuilderVerifierExt, Verifier};
 
 use crate::DeviceError;
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+fn unusable(e: impl std::fmt::Display) -> DeviceError {
+    DeviceError::Io(format!("TLS setup: {e}"))
+}
+
+pub(crate) fn platform_verifier() -> Result<Arc<dyn ServerCertVerifier>, DeviceError> {
+    Ok(Arc::new(Verifier::new(provider()).map_err(unusable)?))
+}
+
+pub(crate) fn verified_by(
+    verifier: Arc<dyn ServerCertVerifier>,
+) -> Result<Arc<ClientConfig>, DeviceError> {
+    Ok(Arc::new(
+        ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(unusable)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    ))
+}
 
 pub(crate) fn platform() -> Result<Arc<ClientConfig>, DeviceError> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .and_then(BuilderVerifierExt::with_platform_verifier)
-            .map(|builder| Arc::new(builder.with_no_client_auth()))
-            .map_err(|e| e.to_string())
+            ClientConfig::builder_with_provider(provider())
+                .with_safe_default_protocol_versions()
+                .and_then(BuilderVerifierExt::with_platform_verifier)
+                .map(|builder| Arc::new(builder.with_no_client_auth()))
+                .map_err(|e| e.to_string())
         })
         .clone()
-        .map_err(|e| DeviceError::Io(format!("TLS setup: {e}")))
+        .map_err(unusable)
 }
 
 pub(crate) fn handshake(

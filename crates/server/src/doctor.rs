@@ -17,7 +17,7 @@ pub fn collect(
         sdrmm_engine::DevicePlugins::default,
         sdrmm_engine::DevicePlugins::load,
     );
-    let registry = sdrmm_engine::registry(None, 1.0, plugins);
+    let registry = sdrmm_engine::registry(None, 1.0, plugins, db_path.and_then(Path::parent));
     report(&registry, db_path, recordings_dir)
 }
 

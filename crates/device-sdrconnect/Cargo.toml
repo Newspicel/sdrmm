@@ -25,3 +25,4 @@ tracing.workspace = true
 [dev-dependencies]
 # The loopback server every network backend is scripted against, rather than a copy of it here.
 sdrmm-device = { workspace = true, features = ["net", "test-util"] }
+tempfile.workspace = true

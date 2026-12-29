@@ -17,11 +17,11 @@ workspace = true
 usb = ["dep:sdrmm-usb-stream"]
 # `std::net` sockets seen as a capture transport: the endpoint parser and the connection wrapper
 # every network backend shares, with rustls for `https://` servers.
-net = ["dep:rustls", "dep:rustls-platform-verifier", "dep:socket2"]
+net = ["dep:rustls", "dep:rustls-platform-verifier", "dep:socket2", "sdrmm-wire/pin"]
 # Helpers other crates' tests share: the supervised-thread fault check, and with `net` the
 # loopback server the network backends are tested against. Off outside test builds, so nothing
 # ships them.
-test-util = []
+test-util = ["dep:rcgen"]
 
 [dependencies]
 sdrmm-wire.workspace = true
@@ -29,6 +29,7 @@ sdrmm-usb-stream = { workspace = true, optional = true }
 futures.workspace = true
 num-complex.workspace = true
 nusb.workspace = true
+rcgen = { workspace = true, optional = true }
 rtrb.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
@@ -50,6 +51,7 @@ windows-sys.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 rcgen.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "convert"

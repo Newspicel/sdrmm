@@ -25,8 +25,10 @@ Connects to an SDRplay RSP over the [SDRconnect](https://www.sdrplay.com/sdrconn
 
 - **LNA** sets LNA state (lower number = more gain; no IF gain). Exposes Device VFO, Filter, Receiver, Network mode, Device profile, and remote Recording.
 
+**nRSP-ST:** needs firmware 1.0.23+. Enable the WebSocket API under streaming in nRSP Administrator, then enter `wss://user:password@host`. The first connection trusts the receiver's certificate; if it changes later, SDRmm refuses to connect until you remove the radio and add it again.
+
 > [!WARNING]
-> SDRconnect uses unencrypted `ws://`. Use only on a trusted LAN or tunnel.
+> Without `wss://` the link is unencrypted. Use only on a trusted LAN or tunnel.
 
 ## KiwiSDR
 

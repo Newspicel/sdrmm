@@ -57,10 +57,13 @@ pub(crate) enum Event {
     ApplyDeviceProfile,
     PrimaryDeviceEnable,
     SecondaryDeviceEnable,
+    AuthRequest,
+    AuthStatus,
+    Auth,
 }
 
 impl Event {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::PropertyChanged,
         Self::GetPropertyResponse,
         Self::SetProperty,
@@ -77,6 +80,9 @@ impl Event {
         Self::ApplyDeviceProfile,
         Self::PrimaryDeviceEnable,
         Self::SecondaryDeviceEnable,
+        Self::AuthRequest,
+        Self::AuthStatus,
+        Self::Auth,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -97,6 +103,9 @@ impl Event {
             Self::ApplyDeviceProfile => "apply_device_profile",
             Self::PrimaryDeviceEnable => "set_primary_device_enable",
             Self::SecondaryDeviceEnable => "set_secondary_device_enable",
+            Self::AuthRequest => "auth_request",
+            Self::AuthStatus => "auth_status",
+            Self::Auth => "auth",
         }
     }
 
@@ -480,6 +489,7 @@ pub(crate) enum Command {
     Set(Property, String),
     Get(Property),
     Emit(Event, String),
+    LogIn(Login),
 }
 
 impl Command {
@@ -488,6 +498,7 @@ impl Command {
             Self::Set(property, value) => (Event::SetProperty, property.name(), value.as_str()),
             Self::Get(property) => (Event::GetProperty, property.name(), ""),
             Self::Emit(event, value) => (*event, "", value.as_str()),
+            Self::LogIn(login) => (Event::Auth, login.user.as_str(), login.password.as_str()),
         };
         if let Self::Set(property, value) = self {
             if property.read_only() {
@@ -611,22 +622,43 @@ pub(crate) fn as_list(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// Where one `SDRconnect` tuner lives: the host serving the API, and which of its tuners to take.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Login {
+    pub(crate) user: String,
+    pub(crate) password: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login").finish_non_exhaustive()
+    }
+}
+
+/// Where one `SDRconnect` tuner lives: the host serving the API, who logs in there, and which of
+/// its tuners to take.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Address {
     pub(crate) endpoint: Endpoint,
     pub(crate) tuner: Tuner,
+    pub(crate) login: Option<Login>,
 }
 
 impl Address {
     pub(crate) fn parse(key: &str) -> Result<Self, DeviceError> {
-        let key = key.trim();
-        if key.starts_with("wss://") {
-            return Err(DeviceError::NotFound(format!(
-                "{key}: the SDRconnect API is served over plain ws://, not TLS"
-            )));
-        }
-        let key = key.strip_prefix("ws://").unwrap_or(key);
+        let (scheme, rest) = key.trim().split_once("://").unwrap_or(("ws", key.trim()));
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "wss" | "https" => true,
+            "ws" => false,
+            _ => {
+                return Err(DeviceError::NotFound(format!(
+                    "{scheme}:// is not ws:// or wss://"
+                )));
+            }
+        };
+        let (login, key) = match rest.rsplit_once('@') {
+            Some((login, host)) => (Some(Login::parse(login, secure)?), host),
+            None => (None, rest),
+        };
         let (host, tuner) = match key.rsplit_once('/') {
             Some((host, "")) => (host, Tuner::default()),
             Some((host, suffix)) => {
@@ -639,19 +671,59 @@ impl Address {
             }
             None => (key, Tuner::default()),
         };
+        let endpoint = Endpoint::parse(host, DEFAULT_PORT)?;
         Ok(Self {
-            endpoint: Endpoint::parse(host, DEFAULT_PORT)?,
+            endpoint: if secure {
+                endpoint.over_tls()
+            } else {
+                endpoint
+            },
             tuner,
+            login,
         })
+    }
+
+    /// The address without its login, for anything a person or a log reads.
+    pub(crate) fn place(&self) -> String {
+        format!("{}{}", self.endpoint.authority(), self.suffix())
+    }
+
+    fn suffix(&self) -> &'static str {
+        match self.tuner {
+            Tuner::Primary => "",
+            Tuner::Secondary => "/secondary",
+        }
+    }
+}
+
+impl Login {
+    fn parse(text: &str, secure: bool) -> Result<Self, DeviceError> {
+        if !secure {
+            return Err(DeviceError::NotFound(
+                "a login is only sent over TLS; use wss://user:password@host".to_string(),
+            ));
+        }
+        text.split_once(':')
+            .filter(|(user, _)| !user.is_empty())
+            .map(|(user, password)| Self {
+                user: user.to_string(),
+                password: password.to_string(),
+            })
+            .ok_or_else(|| {
+                DeviceError::NotFound("a login is written as user:password@host".to_string())
+            })
     }
 }
 
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.tuner {
-            Tuner::Primary => write!(f, "{}", self.endpoint),
-            Tuner::Secondary => write!(f, "{}/{}", self.endpoint, self.tuner.name()),
+        if self.endpoint.secure() {
+            f.write_str("https://")?;
         }
+        if let Some(login) = &self.login {
+            write!(f, "{}:{}@", login.user, login.password)?;
+        }
+        f.write_str(&self.place())
     }
 }
 
@@ -664,7 +736,7 @@ mod tests {
         for event in Event::ALL {
             assert_eq!(Event::parse(event.name()), Some(event));
         }
-        assert_eq!(Event::ALL.len(), 16);
+        assert_eq!(Event::ALL.len(), 19);
         assert_eq!(Event::parse("teleport"), None);
 
         for property in Property::ALL {
@@ -889,9 +961,43 @@ mod tests {
         );
         assert!(Address::parse("radio.local/third").is_err());
         assert!(Address::parse("radio.local:0").is_err());
-        assert!(
-            Address::parse("wss://radio.local").is_err_and(|e| e.to_string().contains("TLS")),
-            "a scheme this cannot speak is named rather than dialled"
+        assert!(Address::parse("ftp://radio.local").is_err_and(|e| e.to_string().contains("ftp")));
+    }
+
+    #[test]
+    fn a_tls_address_keeps_its_scheme_login_and_tuner() {
+        let address = Address::parse("WSS://ned:p:w@d/1@Nrsp.local/secondary").expect("parses");
+        assert!(address.endpoint.secure());
+        assert_eq!(address.tuner, Tuner::Secondary);
+        assert_eq!(
+            address.to_string(),
+            "https://ned:p:w@d/1@nrsp.local:5454/secondary"
         );
+        assert_eq!(address.place(), "nrsp.local:5454/secondary");
+        assert_eq!(
+            Address::parse(&address.to_string()).expect("round trips"),
+            address
+        );
+        assert_eq!(
+            Address::parse("https://nrsp.local")
+                .expect("parses")
+                .to_string(),
+            "https://nrsp.local:5454",
+            "TLS does not move the port"
+        );
+    }
+
+    #[test]
+    fn a_login_is_refused_without_tls_and_never_repeated_in_the_error_or_a_debug_print() {
+        for bad in [
+            "ned:hush@nrsp.local",
+            "wss://hush@nrsp.local",
+            "wss://ned:hush@nrsp.local:0",
+        ] {
+            let error = Address::parse(bad).expect_err(bad);
+            assert!(!error.to_string().contains("hush"), "{error}");
+        }
+        let address = Address::parse("wss://ned:hush@nrsp.local").expect("parses");
+        assert!(!format!("{address:?}").contains("hush"));
     }
 }

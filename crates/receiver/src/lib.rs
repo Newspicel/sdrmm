@@ -38,7 +38,7 @@ pub fn start_engine(radios: Radios) -> Arc<Engine> {
     sdrmm_array::builtin::install();
     let registry = match radios {
         Radios::Hardware => {
-            sdrmm_engine::registry(None, 1.0, sdrmm_engine::DevicePlugins::default())
+            sdrmm_engine::registry(None, 1.0, sdrmm_engine::DevicePlugins::default(), None)
         }
         Radios::Demo => demo_registry(),
     };

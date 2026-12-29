@@ -78,6 +78,14 @@ impl Endpoint {
     }
 
     #[must_use]
+    pub fn over_tls(self) -> Self {
+        Self {
+            secure: true,
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn host(&self) -> &str {
         &self.host
     }

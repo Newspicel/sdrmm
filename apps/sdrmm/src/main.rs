@@ -145,13 +145,17 @@ fn self_signs(args: &Args) -> bool {
         && (args.tls_self_signed || !args.tls_names.is_empty() || !args.bind.ip().is_loopback())
 }
 
-fn device_bench(bench: &DeviceBenchArgs, plugins_dir: &Path) -> anyhow::Result<()> {
+fn device_bench(bench: &DeviceBenchArgs, plugins_dir: &Path, db_path: &Path) -> anyhow::Result<()> {
     anyhow::ensure!(
         bench.seconds.is_finite() && bench.seconds > 0.0,
         "--seconds must be a positive number"
     );
-    let registry =
-        sdrmm_engine::registry(None, 1.0, sdrmm_engine::DevicePlugins::load(plugins_dir));
+    let registry = sdrmm_engine::registry(
+        None,
+        1.0,
+        sdrmm_engine::DevicePlugins::load(plugins_dir),
+        db_path.parent(),
+    );
     let report = sdrmm_engine::bench::bench_device(
         &registry,
         &bench.device,
@@ -218,7 +222,11 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     match args.subcommand() {
         Some(Command::Phone(phone)) => return phone::run(phone),
         Some(Command::DeviceBench(bench)) => {
-            return device_bench(&bench, &resolve_plugins_dir(args.plugins_dir.take())?);
+            return device_bench(
+                &bench,
+                &resolve_plugins_dir(args.plugins_dir.take())?,
+                &resolve_db_path(args.db.take())?,
+            );
         }
         None => {}
     }
@@ -240,8 +248,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         return Ok(());
     }
     if args.doctor_rates {
-        let registry =
-            sdrmm_engine::registry(None, 1.0, sdrmm_engine::DevicePlugins::load(&plugins_dir));
+        let registry = sdrmm_engine::registry(
+            None,
+            1.0,
+            sdrmm_engine::DevicePlugins::load(&plugins_dir),
+            db_path.parent(),
+        );
         print!(
             "{}",
             sdrmm_server::doctor::render(&sdrmm_server::doctor::rate_report(&registry))
@@ -266,6 +278,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             Some(recordings_dir.clone()),
             args.playback_speed,
             sdrmm_engine::DevicePlugins::load(&plugins_dir),
+            Some(data_dir),
         ),
         Some(recordings_dir),
     );

@@ -6,7 +6,7 @@ use std::{
 use sdrmm_device::{
     Capture, CaptureConfig, CaptureRadio, DeviceDriver, DeviceError, OutsideTuning, RxSink,
     SdrDevice, lock,
-    net::{Adopted, WebSocket, while_running},
+    net::{Adopted, Pins, WebSocket, while_running},
     single_rx_sink,
 };
 use sdrmm_wire::{Capabilities, DeviceBackend, DeviceInfo as WireDeviceInfo, DeviceSettings};
@@ -30,6 +30,7 @@ const DRIVER_ID: DeviceBackend = DeviceBackend::SDRCONNECT;
 #[derive(Debug, Default)]
 pub struct SdrConnectDriver {
     adopted: Adopted<Address>,
+    pins: Pins,
 }
 
 impl SdrConnectDriver {
@@ -37,13 +38,19 @@ impl SdrConnectDriver {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Holds servers to the TLS keys in `pins`.
+    #[must_use]
+    pub fn with_pins(self, pins: Pins) -> Self {
+        Self { pins, ..self }
+    }
 }
 
 fn device_info(address: &Address) -> WireDeviceInfo {
     WireDeviceInfo {
         driver: DRIVER_ID,
         key: address.to_string(),
-        label: format!("SDRconnect {address}"),
+        label: format!("SDRconnect {}", address.place()),
         serial: None,
         profile: None,
     }
@@ -64,9 +71,10 @@ impl DeviceDriver for SdrConnectDriver {
     }
 
     fn open(&self, info: &WireDeviceInfo) -> Result<Box<dyn SdrDevice>, DeviceError> {
-        Ok(Box::new(SdrConnectDevice::open(Address::parse(
-            &info.key,
-        )?)?))
+        Ok(Box::new(SdrConnectDevice::open(
+            Address::parse(&info.key)?,
+            self.pins.clone(),
+        )?))
     }
 
     fn resolve(&self, key: &str) -> Option<WireDeviceInfo> {
@@ -74,7 +82,7 @@ impl DeviceDriver for SdrConnectDriver {
             .inspect_err(|e| tracing::warn!("sdrconnect endpoint: {e}"))
             .ok()?;
         if !self.adopted.adopt(address.clone()) {
-            tracing::warn!(%address, "too many SDRconnect endpoints; refusing to adopt another");
+            tracing::warn!(address = %address.place(), "too many SDRconnect endpoints; refusing to adopt another");
             return None;
         }
         Some(device_info(&address))
@@ -85,6 +93,11 @@ impl DeviceDriver for SdrConnectDriver {
     }
 
     fn forget(&self, key: &str) -> bool {
+        if let Ok(address) = Address::parse(key)
+            && let Err(e) = self.pins.forget(&address.endpoint)
+        {
+            tracing::warn!(address = %address.place(), "keeping the known TLS key: {e}");
+        }
         self.adopted.forget(key)
     }
 }
@@ -92,6 +105,7 @@ impl DeviceDriver for SdrConnectDriver {
 #[derive(Debug)]
 struct SdrConnectRadio {
     address: Address,
+    pins: Pins,
     socket: Mutex<Option<Arc<WebSocket>>>,
     remote: Mutex<Remote>,
     outside: Arc<Mutex<OutsideTuning>>,
@@ -137,8 +151,10 @@ impl CaptureRadio for SdrConnectRadio {
 impl SdrConnectRadio {
     fn stream(&self, running: &AtomicBool) -> Result<SdrConnectStream, DeviceError> {
         let tuner = self.address.tuner;
-        let address = self.address.clone();
-        let socket = Arc::new(while_running(running, move || session::connect(&address))?);
+        let (address, pins) = (self.address.clone(), self.pins.clone());
+        let socket = Arc::new(while_running(running, move || {
+            session::connect(&address, &pins)
+        })?);
         session::send(&socket, &session::focus(tuner), tuner)?;
         let mut held = lock(&self.socket);
         let start = lock(&self.remote).start();
@@ -146,7 +162,7 @@ impl SdrConnectRadio {
         session::send(&socket, &start, tuner)?;
         *held = Some(socket.clone());
         drop(held);
-        tracing::debug!(address = %self.address, "SDRconnect stream armed");
+        tracing::debug!(address = %self.address.place(), "SDRconnect stream armed");
         Ok(SdrConnectStream::new(socket, tuner, self.outside.clone()))
     }
 }
@@ -160,14 +176,14 @@ pub struct SdrConnectDevice {
 }
 
 impl SdrConnectDevice {
-    fn open(address: Address) -> Result<Self, DeviceError> {
-        let socket = session::connect(&address)?;
+    fn open(address: Address, pins: Pins) -> Result<Self, DeviceError> {
+        let socket = session::connect(&address, &pins)?;
         let snapshot = session::interrogate(&socket, address.tuner)?;
         socket.close();
         let capabilities = caps::capabilities(&snapshot);
         let remote = Remote::new(&snapshot);
         tracing::info!(
-            %address,
+            address = %address.place(),
             api = snapshot.text(Property::ApiVersion).unwrap_or("unknown"),
             receiver = snapshot.text(Property::ActiveDevice).unwrap_or("unnamed"),
             steerable = snapshot.boolean(Property::CanControl).unwrap_or(true),
@@ -178,6 +194,7 @@ impl SdrConnectDevice {
             capabilities,
             radio: Arc::new(SdrConnectRadio {
                 address,
+                pins,
                 socket: Mutex::new(None),
                 remote: Mutex::new(remote),
                 outside: Arc::default(),
@@ -277,6 +294,14 @@ mod tests {
         assert_ne!(primary.key, secondary.key);
         assert_eq!(secondary.label, "SDRconnect rsp.local:5454/secondary");
         assert_eq!(driver.probe().len(), 2);
+    }
+
+    #[test]
+    fn a_login_stays_out_of_the_label() {
+        let info = SdrConnectDriver::new()
+            .resolve("wss://ned:hush@nrsp.local")
+            .expect("addressable");
+        assert_eq!(info.label, "SDRconnect nrsp.local:5454");
     }
 
     #[test]

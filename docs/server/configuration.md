@@ -38,6 +38,6 @@ Every route requires a token or [signed-in session](sign-in.md) except the UI sh
 
 ## Backups, logs, and reverse proxies
 
-- **Backups:** stop `sdrmm` (or use SQLite backup) and copy `sdrmm.db`, `tls/`, `access-token`, and `--recordings-dir`.
+- **Backups:** stop `sdrmm` (or use SQLite backup) and copy `sdrmm.db`, `tls/`, `access-token`, `server-pins`, and `--recordings-dir`.
 - **Logs:** default `info,sdrmm=debug`; override via `RUST_LOG`.
 - **Reverse proxy:** bind loopback (or `--no-tls` behind a firewall), set a token, serve at root `/` (no path prefix), preserve `Host`, and proxy WebSocket `/api/ws` and `/mcp`.

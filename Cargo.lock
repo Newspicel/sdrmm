@@ -10840,6 +10840,7 @@ dependencies = [
  "sdrmm-usb-stream",
  "sdrmm-wire",
  "socket2 0.6.7",
+ "tempfile",
  "thiserror 2.0.24",
  "tracing",
  "windows-sys 0.101.0",
@@ -11057,6 +11058,7 @@ dependencies = [
  "sdrmm-wire",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 

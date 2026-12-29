@@ -7,7 +7,8 @@ use std::{
 
 use sdrmm_device::{
     DeviceDriver, DeviceError, RxSink, Sample, SdrDevice, lock,
-    net::testing::{DEADLINE, FakeServer, WebSocketPeer, eventually},
+    net::Pins,
+    net::testing::{DEADLINE, FakeServer, TlsFront, WebSocketPeer, eventually},
 };
 use sdrmm_device_sdrconnect::SdrConnectDriver;
 use sdrmm_wire::{BandwidthSetting, DeviceSettings, ExtraSetting, GainKind, GainUnit, GainValue};
@@ -33,6 +34,7 @@ struct Behaviour {
     unsolicited_audio: bool,
     stray_primary: bool,
     other_client: bool,
+    login: Option<(&'static str, &'static str)>,
 }
 
 impl Default for Behaviour {
@@ -47,6 +49,7 @@ impl Default for Behaviour {
             unsolicited_audio: false,
             stray_primary: false,
             other_client: false,
+            login: None,
         }
     }
 }
@@ -127,10 +130,36 @@ fn field(message: &serde_json::Value, name: &str) -> String {
 /// Plays `SDRconnect` on one connection. Whatever the client sent before the connection went away
 /// still counts as heard, so a stop raced by a failed IQ write is not lost.
 fn serve(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &Observed) {
+    if !admits(peer, behaviour, nth, observed) {
+        return;
+    }
     exchange(peer, behaviour, nth, observed);
     while let Some(text) = peer.next_message(Duration::from_millis(50)) {
         lock(observed).entry(nth).or_default().push(text);
     }
+}
+
+/// Asks for the login first when there is one, and lets nobody past who gets it wrong.
+fn admits(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &Observed) -> bool {
+    let Some((user, password)) = behaviour.login else {
+        return true;
+    };
+    if peer
+        .send_text(r#"{"event_type":"auth_request","property":"","value":""}"#)
+        .is_err()
+    {
+        return false;
+    }
+    let Some(text) = peer.next_message(DEADLINE) else {
+        return false;
+    };
+    lock(observed).entry(nth).or_default().push(text.clone());
+    let message = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+    let known = field(&message, "event_type") == "auth"
+        && field(&message, "property") == user
+        && field(&message, "value") == password;
+    let status = format!(r#"{{"event_type":"auth_status","property":"","value":"{known}"}}"#);
+    peer.send_text(&status).is_ok() && known
 }
 
 fn exchange(peer: &WebSocketPeer, behaviour: Behaviour, nth: usize, observed: &Observed) {
@@ -793,4 +822,101 @@ fn an_echo_of_our_own_retune_is_not_another_client() {
         std::thread::sleep(Duration::from_millis(20));
     }
     device.rx_stop();
+}
+
+fn fake_nrsp() -> (TlsFront, FakeServer, Observed) {
+    let (server, observed) = fake_sdrconnect(Behaviour {
+        login: Some(("ned", "p:w@d/1")),
+        ..Behaviour::default()
+    });
+    (TlsFront::spawn(&server), server, observed)
+}
+
+fn nrsp_key(front: &TlsFront) -> String {
+    format!("wss://ned:p:w@d/1@{}", front.endpoint())
+}
+
+fn refusal(opened: Result<Box<dyn SdrDevice>, DeviceError>) -> DeviceError {
+    match opened {
+        Ok(_) => panic!("the receiver opened"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn a_receiver_behind_tls_is_logged_into_and_streams() {
+    let (front, _server, observed) = fake_nrsp();
+    let driver = SdrConnectDriver::new();
+    let mut device = open(&driver, &nrsp_key(&front)).expect("opens");
+    let (sink, blocks) = blocking_sink();
+    device.rx_start(vec![sink]).expect("streams");
+    let block = blocks.recv_timeout(DEADLINE).expect("samples arrive");
+    assert!((block[0].re - PRIMARY_EXPECTED).abs() < 1e-6);
+    device.rx_stop();
+    for connection in [0, CAPTURING] {
+        assert_eq!(
+            messages(&observed, connection).first().map(String::as_str),
+            Some(r#"{"event_type":"auth","property":"ned","value":"p:w@d/1"}"#),
+            "the login comes before anything else"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_password_is_named_as_one() {
+    let (front, _server, _) = fake_nrsp();
+    let driver = SdrConnectDriver::new();
+    let error = refusal(open(
+        &driver,
+        &format!("wss://ned:nope@{}", front.endpoint()),
+    ));
+    assert!(
+        matches!(&error, DeviceError::PermissionDenied(m) if m.contains("password")),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("nope"), "{error}");
+}
+
+#[test]
+fn a_receiver_that_wants_a_login_says_so_when_none_was_given() {
+    let (front, _server, _) = fake_nrsp();
+    let driver = SdrConnectDriver::new();
+    let error = refusal(open(&driver, &format!("wss://{}", front.endpoint())));
+    assert!(
+        matches!(&error, DeviceError::PermissionDenied(m) if m.contains("user:password")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_changed_certificate_gets_no_password_until_the_radio_is_added_again() {
+    let (front, server, _) = fake_nrsp();
+    let driver = SdrConnectDriver::new();
+    let info = driver.resolve(&nrsp_key(&front)).expect("addressable");
+    driver.open(&info).expect("trusted on first use");
+    let before = server.connections();
+
+    front.reissue();
+    let error = refusal(driver.open(&info));
+    assert!(error.to_string().contains("certificate changed"), "{error}");
+    assert_eq!(
+        server.connections(),
+        before,
+        "nothing got past the handshake"
+    );
+
+    assert!(driver.forget(&info.key));
+    open(&driver, &nrsp_key(&front)).expect("trusted anew");
+}
+
+#[test]
+fn a_restart_still_knows_the_certificate() {
+    let (front, _server, _) = fake_nrsp();
+    let dir = tempfile::tempdir().expect("dir");
+    let driver = || SdrConnectDriver::new().with_pins(Pins::kept_in(dir.path().join("pins")));
+    open(&driver(), &nrsp_key(&front)).expect("trusted on first use");
+    open(&driver(), &nrsp_key(&front)).expect("the same key");
+    front.reissue();
+    let error = refusal(open(&driver(), &nrsp_key(&front)));
+    assert!(error.to_string().contains("certificate changed"), "{error}");
 }

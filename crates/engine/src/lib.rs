@@ -155,9 +155,12 @@ pub fn channel_types() -> Vec<sdrmm_wire::ChannelDescriptor> {
 /// installed wins a radio a built-in also sees.
 pub const PLUGIN_PRIORITY: u8 = 27;
 
+#[cfg(feature = "net-client")]
+const SERVER_PINS: &str = "server-pins";
+
 #[must_use]
 pub fn builtin_registry(recordings_dir: Option<PathBuf>) -> DeviceRegistry {
-    registry(recordings_dir, 1.0, DevicePlugins::default())
+    registry(recordings_dir, 1.0, DevicePlugins::default(), None)
 }
 
 #[must_use]
@@ -165,16 +168,22 @@ pub fn builtin_registry_accelerated(
     recordings_dir: Option<PathBuf>,
     playback_speed: f64,
 ) -> DeviceRegistry {
-    registry(recordings_dir, playback_speed, DevicePlugins::default())
+    registry(
+        recordings_dir,
+        playback_speed,
+        DevicePlugins::default(),
+        None,
+    )
 }
 
 /// The built-in drivers plus the device `plugins`. Soapy comes last and hides every module
-/// another driver already drives.
+/// another driver already drives. What they must remember between runs goes in `data_dir`.
 #[must_use]
 pub fn registry(
     recordings_dir: Option<PathBuf>,
     playback_speed: f64,
     plugins: DevicePlugins,
+    data_dir: Option<&Path>,
 ) -> DeviceRegistry {
     let mut registry = DeviceRegistry::new();
     registry.register(
@@ -248,8 +257,13 @@ pub fn registry(
         NATIVE_PRIORITY,
         Box::new(sdrmm_device_ad936x::Ad936xDriver::new()),
     );
+    #[cfg(not(feature = "net-client"))]
+    let _ = data_dir;
     #[cfg(feature = "net-client")]
     {
+        let pins = data_dir.map_or_else(sdrmm_device::net::Pins::default, |dir| {
+            sdrmm_device::net::Pins::kept_in(dir.join(SERVER_PINS))
+        });
         registry.register(
             NET_PRIORITY,
             Box::new(sdrmm_device_rtltcp::RtlTcpDriver::new()),
@@ -260,7 +274,7 @@ pub fn registry(
         );
         registry.register(
             NET_PRIORITY,
-            Box::new(sdrmm_device_sdrconnect::SdrConnectDriver::new()),
+            Box::new(sdrmm_device_sdrconnect::SdrConnectDriver::new().with_pins(pins)),
         );
         registry.register(
             NET_PRIORITY,
