@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 mod data;
 mod keyer;
+mod secret;
 mod text;
 mod voice;
 

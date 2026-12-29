@@ -1,22 +1,27 @@
 //! A text message as the packet data a DMR radio shows as one.
 
-use sdrmm_dsp::crc32_mpeg_update;
 use sdrmm_modem::synth::bits;
 use sdrmm_wire::labelled;
 use serde::{Deserialize, Serialize};
 
+use super::secret::Secret;
 use crate::dmr::{
     DATA_HEADER_MASK, DT_DATA_HEADER, DT_RATE_HALF_DATA,
     air::{data_burst, with_crc},
     packet::{
-        FORMAT_UNCONFIRMED, IPV4_MIN_HEADER, PACKET_CRC_OCTETS, PORT_ID_TEXT_UTF16BE, PORT_TMS,
-        PROTOCOL_UDP, SAP_IP_PACKET_DATA, SAP_UDP_IP_COMPRESSED, UDP_HEADER,
+        DEFINED_UTF16_LE, FORMAT_CONFIRMED, FORMAT_DEFINED, FORMAT_UNCONFIRMED, HYTERA_SINGLE,
+        IPV4_MIN_HEADER, PACKET_CRC_OCTETS, PORT_ID_TEXT_UTF16BE, PORT_TMS, PROTOCOL_UDP,
+        PacketCipher, SAP_IP_PACKET_DATA, SAP_PROPRIETARY, SAP_SHORT_DATA, SAP_UDP_IP_COMPRESSED,
+        UDP_HEADER, basic, block_crc, packet_crc,
     },
+    privacy::MOTOROLA,
 };
 
 /// UTF-16 units one message holds.
 pub(super) const MAX_TEXT: usize = 140;
 const BLOCK_OCTETS: usize = 12;
+/// What a confirmed block carries beside its number and checksum.
+const CONFIRMED_OCTETS: usize = 10;
 const RADIO_NETWORK: u8 = 12;
 const GROUP_NETWORK: u8 = 225;
 const GROUP_NETWORK_ID: u8 = 2;
@@ -33,13 +38,27 @@ const TMS_SEQUENCE: u16 = 0x1F;
 pub enum TextFormat {
     #[default]
     Motorola,
+    Hytera,
     Standard,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextDelivery {
+    #[default]
+    Unconfirmed,
+    Confirmed,
 }
 
 labelled! {
     TextFormat {
         Motorola => "Motorola": "TMS over UDP 4007, called M-SMS on many radios",
+        Hytera => "Hytera": "Short data, called H-SMS on many radios",
         Standard => "DMR standard": "ETSI TS 102 361-3 text",
+    }
+    TextDelivery {
+        Unconfirmed => "Unconfirmed",
+        Confirmed => "Confirmed": "Asks the other radio to acknowledge every block",
     }
 }
 
@@ -52,44 +71,159 @@ pub(super) struct Route {
     pub(super) from: u32,
 }
 
-/// The data header and the blocks after it.
-pub(super) fn text_bursts(route: Route, format: TextFormat, text: &str, id: u16) -> Vec<Vec<bool>> {
-    let (sap, packet) = match format {
+/// One text and how it is to be packed.
+pub(super) struct TextMessage<'a> {
+    pub(super) format: TextFormat,
+    pub(super) confirmed: bool,
+    pub(super) text: &'a str,
+    pub(super) id: u16,
+}
+
+/// The data header, the encryption header a secret needs, and the blocks after them.
+pub(super) fn text_bursts(
+    route: Route,
+    message: &TextMessage,
+    secret: &Secret,
+    mi: u32,
+) -> Vec<Vec<bool>> {
+    let TextMessage {
+        format,
+        confirmed,
+        text,
+        id,
+    } = *message;
+    let (sap, mut packet) = match format {
         TextFormat::Motorola => (SAP_IP_PACKET_DATA, motorola(route, text, id)),
+        TextFormat::Hytera => (SAP_SHORT_DATA, hytera(text)),
         TextFormat::Standard => (SAP_UDP_IP_COMPRESSED, standard(route, text, id)),
     };
-    let (octets, pad) = sealed(packet);
-    let blocks = octets.as_chunks::<BLOCK_OCTETS>().0;
-    let mut bursts = vec![data_burst(
-        route.color_code,
-        DT_DATA_HEADER,
-        &data_header(route, sap, pad, blocks.len()),
-    )];
-    bursts.extend(blocks.iter().map(|block| {
-        let payload: Vec<bool> = block.iter().flat_map(|&b| bits(u64::from(b), 8)).collect();
-        data_burst(route.color_code, DT_RATE_HALF_DATA, &payload)
+    let cipher = encipher(&mut packet, secret, mi);
+    let capacity = if confirmed {
+        CONFIRMED_OCTETS
+    } else {
+        BLOCK_OCTETS
+    };
+    let (octets, pad) = sealed(packet, capacity);
+    let blocks: Vec<Vec<u8>> = octets
+        .chunks(capacity)
+        .zip(0..)
+        .map(|(block, number)| {
+            if confirmed {
+                numbered(block, number)
+            } else {
+                block.to_vec()
+            }
+        })
+        .collect();
+    let head = Head {
+        format,
+        confirmed,
+        sap: if cipher.is_some() {
+            SAP_PROPRIETARY
+        } else {
+            sap
+        },
+        pad,
+        blocks: blocks.len() + usize::from(cipher.is_some()),
+    };
+    let header = |payload: &[bool]| data_burst(route.color_code, DT_DATA_HEADER, payload);
+    let mut bursts = vec![header(&data_header(route, &head))];
+    bursts.extend(cipher.map(|cipher| {
+        let payload = with_crc(octet_bits(&cipher.header(sap)), DATA_HEADER_MASK);
+        header(&payload)
     }));
+    bursts.extend(
+        blocks
+            .iter()
+            .map(|block| data_burst(route.color_code, DT_RATE_HALF_DATA, &octet_bits(block))),
+    );
     bursts
 }
 
-fn data_header(route: Route, sap: u8, pad: usize, blocks: usize) -> Vec<bool> {
-    const FULL_MESSAGE: u64 = 0x80;
-    let mut head = bits(u64::from(route.group), 1);
-    head.extend(bits(0, 2));
-    head.extend(bits(pad as u64 >> 4, 1));
-    head.extend(bits(u64::from(FORMAT_UNCONFIRMED), 4));
-    head.extend(bits(u64::from(sap), 4));
-    head.extend(bits(pad as u64 & 0xF, 4));
-    head.extend(bits(u64::from(route.to), 24));
-    head.extend(bits(u64::from(route.from), 24));
-    head.extend(bits(FULL_MESSAGE | blocks as u64, 8));
-    head.extend(bits(0, 8));
-    with_crc(head, DATA_HEADER_MASK)
+fn octet_bits(octets: &[u8]) -> Vec<bool> {
+    octets
+        .iter()
+        .flat_map(|&octet| bits(u64::from(octet), 8))
+        .collect()
+}
+
+/// Hides a packet and says how; its padding and checksum stay in the clear.
+fn encipher(packet: &mut [u8], secret: &Secret, mi: u32) -> Option<PacketCipher> {
+    let (algorithm, key_id, mi) = match secret {
+        Secret::None => return None,
+        Secret::Basic(key) => {
+            basic(packet, *key);
+            (0, 0, 0)
+        }
+        Secret::Keyed(key_id, key) => {
+            key.apply(mi, packet);
+            (key.algorithm(), *key_id, mi)
+        }
+    };
+    Some(PacketCipher {
+        vendor: MOTOROLA,
+        algorithm,
+        key_id,
+        mi,
+    })
+}
+
+fn numbered(block: &[u8], number: u8) -> Vec<u8> {
+    let [high, low] = block_crc(block, number).to_be_bytes();
+    let mut octets = vec![number << 1 | high, low];
+    octets.extend_from_slice(block);
+    octets
+}
+
+struct Head {
+    format: TextFormat,
+    confirmed: bool,
+    sap: u8,
+    pad: usize,
+    blocks: usize,
+}
+
+fn data_header(route: Route, head: &Head) -> Vec<bool> {
+    let (pad, blocks) = (head.pad as u64, head.blocks as u64);
+    let defined = head.format == TextFormat::Hytera;
+    let format = match (defined, head.confirmed) {
+        (true, _) => FORMAT_DEFINED,
+        (false, true) => FORMAT_CONFIRMED,
+        (false, false) => FORMAT_UNCONFIRMED,
+    };
+    let (high, low) = if defined {
+        (blocks >> 4, blocks & 0xF)
+    } else {
+        (pad >> 4, pad & 0xF)
+    };
+    let mut payload = bits(u64::from(route.group), 1);
+    payload.extend(bits(u64::from(head.confirmed), 1));
+    payload.extend(bits(high, 2));
+    payload.extend(bits(u64::from(format), 4));
+    payload.extend(bits(u64::from(head.sap), 4));
+    payload.extend(bits(low, 4));
+    payload.extend(bits(u64::from(route.to), 24));
+    payload.extend(bits(u64::from(route.from), 24));
+    if defined {
+        payload.extend(bits(u64::from(DEFINED_UTF16_LE), 6));
+        payload.extend(bits(u64::from(head.confirmed), 1));
+        payload.extend(bits(1, 1));
+        payload.extend(bits(pad * 8, 8));
+    } else {
+        const FULL_MESSAGE: u64 = 0x80;
+        const RESYNCHRONIZED_AND_WHOLE: u64 = 0x88;
+        payload.extend(bits(FULL_MESSAGE | blocks, 8));
+        payload.extend(bits(
+            u64::from(head.confirmed) * RESYNCHRONIZED_AND_WHOLE,
+            8,
+        ));
+    }
+    with_crc(payload, DATA_HEADER_MASK)
 }
 
 /// The packet padded to whole blocks with its checksum last, and how many octets are padding.
-fn sealed(mut packet: Vec<u8>) -> (Vec<u8>, usize) {
-    let whole = (packet.len() + PACKET_CRC_OCTETS).next_multiple_of(BLOCK_OCTETS);
+fn sealed(mut packet: Vec<u8>, block: usize) -> (Vec<u8>, usize) {
+    let whole = (packet.len() + PACKET_CRC_OCTETS).next_multiple_of(block);
     let pad = whole - PACKET_CRC_OCTETS - packet.len();
     packet.resize(whole - PACKET_CRC_OCTETS, 0);
     let crc = packet_crc(&packet);
@@ -97,14 +231,10 @@ fn sealed(mut packet: Vec<u8>) -> (Vec<u8>, usize) {
     (packet, pad)
 }
 
-/// The packet checksum, run over 16-bit words low octet first and sent low octet first.
-fn packet_crc(octets: &[u8]) -> [u8; PACKET_CRC_OCTETS] {
-    octets
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .fold(0, |crc, &[high, low]| crc32_mpeg_update(crc, &[low, high]))
-        .to_le_bytes()
+fn hytera(text: &str) -> Vec<u8> {
+    let mut packet = HYTERA_SINGLE.to_vec();
+    packet.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    packet
 }
 
 fn motorola(route: Route, text: &str, id: u16) -> Vec<u8> {

@@ -13,7 +13,8 @@ use super::{
     DEFAULT_TALKGROUP, DmrCallType, Sample, Station, addressed,
     keyer::{Bursts, Keyer},
     mask, refused,
-    text::{MAX_TEXT, Route, TextFormat, text_bursts},
+    secret::{Indicators, Secrecy, Secret},
+    text::{MAX_TEXT, Route, TextDelivery, TextFormat, TextMessage, text_bursts},
     to_field,
 };
 use crate::dmr::{
@@ -49,6 +50,16 @@ labelled! {
 pub struct DmrDataSettings {
     #[serde(flatten)]
     pub station: Station,
+    #[serde(flatten)]
+    pub secrecy: Secrecy,
+}
+
+impl DmrDataSettings {
+    fn form() -> Vec<SettingField> {
+        let mut form = Station::form();
+        form.extend(Secrecy::form());
+        form
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +69,7 @@ struct DmrMessage {
     call: DmrCallType,
     to: u32,
     format: TextFormat,
+    delivery: TextDelivery,
     text: String,
 }
 
@@ -68,6 +80,7 @@ impl Default for DmrMessage {
             call: DmrCallType::default(),
             to: DEFAULT_TALKGROUP,
             format: TextFormat::default(),
+            delivery: TextDelivery::default(),
             text: String::new(),
         }
     }
@@ -97,7 +110,13 @@ impl DmrMessage {
         }
     }
 
-    fn bursts(&self, station: &Station, id: u16) -> Result<Vec<Vec<bool>>, String> {
+    fn bursts(
+        &self,
+        station: &Station,
+        secret: &Secret,
+        id: u16,
+        mi: u32,
+    ) -> Result<Vec<Vec<bool>>, String> {
         let (group, to) = self.addressed()?;
         let route = Route {
             color_code: station.color_code,
@@ -113,7 +132,17 @@ impl DmrMessage {
             )]
         };
         let message = match self.kind {
-            DmrMessageKind::Text => text_bursts(route, self.format, &self.text, id),
+            DmrMessageKind::Text => text_bursts(
+                route,
+                &TextMessage {
+                    format: self.format,
+                    confirmed: self.delivery == TextDelivery::Confirmed && !group,
+                    text: &self.text,
+                    id,
+                },
+                secret,
+                mi,
+            ),
             DmrMessageKind::CallAlert => signalling(CSBK_CALL_ALERT, 0),
             DmrMessageKind::RadioCheck => signalling(CSBK_RADIO_CHECK, REQUEST),
         };
@@ -142,6 +171,8 @@ impl Bursts for TxQueue<Vec<bool>> {
 
 pub struct DmrDataModulator {
     station: Station,
+    secret: Result<Secret, String>,
+    indicators: Indicators,
     keyer: Keyer,
     queue: TxQueue<Vec<bool>>,
     sent: u16,
@@ -155,9 +186,11 @@ impl NativeModulator for DmrDataModulator {
     }
 
     fn new(settings: &DmrDataSettings) -> Result<Self, EncoderError> {
-        settings_within(TYPE_ID, settings, Station::form)?;
+        settings_within(TYPE_ID, settings, DmrDataSettings::form)?;
         Ok(Self {
             station: settings.station.clone(),
+            secret: settings.secrecy.secret(),
+            indicators: Indicators::default(),
             keyer: Keyer::new(settings.station.framing(), settings.station.color_code),
             queue: TxQueue::lasting(TYPE_ID, BURSTS_PER_S, MAX_TEXT_S),
             sent: 0,
@@ -175,7 +208,10 @@ impl Modulator for DmrDataModulator {
             .map_err(|error| unsent(error.to_string()))?;
         refused(TYPE_ID, self.station.refusal().as_ref())?;
         message.check().map_err(unsent)?;
-        let bursts = message.bursts(&self.station, self.sent).map_err(unsent)?;
+        let secret = self.secret.as_ref().map_err(unsent)?;
+        let bursts = message
+            .bursts(&self.station, secret, self.sent, self.indicators.draw())
+            .map_err(unsent)?;
         self.queue.accept(bursts.len())?;
         self.queue.extend(bursts);
         self.sent = self.sent.wrapping_add(1);
@@ -205,7 +241,7 @@ pub(crate) fn dmr_data_encoder() -> NativeEncoder<DmrDataSettings> {
         |_| BANDWIDTH_HZ,
     )
     .masked(|_| mask())
-    .form(Station::form)
+    .form(DmrDataSettings::form)
     .messages(message_form, compose)
 }
 
@@ -221,6 +257,10 @@ fn message_form() -> Vec<SettingField> {
         SettingField::new("format", "Format", Control::choice::<TextFormat>())
             .title("Text service the other radio is set to")
             .fallback(TextFormat::default())
+            .when("kind", text),
+        SettingField::new("delivery", "Delivery", Control::choice::<TextDelivery>())
+            .title("Private texts only")
+            .fallback(TextDelivery::default())
             .when("kind", text),
         SettingField::new("text", "Text", Control::bounded_text("", MAX_TEXT, false))
             .fallback("")

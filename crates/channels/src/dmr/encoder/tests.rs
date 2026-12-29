@@ -7,7 +7,8 @@ use serde_json::json;
 
 use super::{
     data::{DmrDataModulator, DmrDataSettings},
-    voice::{DmrEncoderSettings, DmrModulator, DmrPrivacy},
+    secret::{DmrPrivacy, Secrecy},
+    voice::{DmrEncoderSettings, DmrModulator},
     *,
 };
 use crate::dmr::{DmrChannel, DmrParams, INPUT_RATE_HZ};
@@ -75,6 +76,18 @@ fn receiver(keys: Vec<VoiceKey>) -> DmrChannel {
     };
     let params = ChannelParams::new("dmr", &params).expect("dmr settings");
     DmrChannel::new(ChannelCtx::at(INPUT_RATE_HZ), settings(params)).expect("dmr channel")
+}
+
+fn under(privacy: DmrPrivacy, key: &str) -> Secrecy {
+    Secrecy {
+        privacy,
+        key_id: 4,
+        key: key.to_owned(),
+    }
+}
+
+fn enhanced(key: &str) -> Secrecy {
+    under(DmrPrivacy::Enhanced, key)
 }
 
 struct Heard {
@@ -211,9 +224,7 @@ fn an_alias_is_read_whole() {
 fn every_cipher_is_undone_with_its_key_only() {
     for (key, name) in [(ARC4, "ARC4"), (AES_128, "AES-128"), (AES_256, "AES-256")] {
         let settings = DmrEncoderSettings {
-            privacy: DmrPrivacy::Enhanced,
-            key_id: 4,
-            key: key.to_owned(),
+            secrecy: enhanced(key),
             ..simplex()
         };
         let held = vec![VoiceKey {
@@ -235,8 +246,7 @@ fn every_cipher_is_undone_with_its_key_only() {
 #[test]
 fn basic_privacy_sends_under_its_key() {
     let settings = DmrEncoderSettings {
-        privacy: DmrPrivacy::Basic,
-        key: "2503".to_owned(),
+        secrecy: under(DmrPrivacy::Basic, "4"),
         ..simplex()
     };
     let heard = said(&settings, Vec::new());
@@ -244,15 +254,14 @@ fn basic_privacy_sends_under_its_key() {
         heard
             .frames
             .iter()
-            .any(|frame| frame.cipher.as_deref() == Some("Basic Privacy 2503"))
+            .any(|frame| frame.cipher.as_deref() == Some("Basic Privacy 4"))
     );
 }
 
 #[test]
 fn two_keyed_calls_never_share_a_message_indicator() {
     let settings = DmrEncoderSettings {
-        privacy: DmrPrivacy::Enhanced,
-        key: ARC4.to_owned(),
+        secrecy: enhanced(ARC4),
         ..simplex()
     };
     let mut tx = DmrModulator::new(&settings).expect("opens");
@@ -283,14 +292,15 @@ fn a_speaker_back_before_the_terminator_goes_on_in_the_same_call() {
 #[test]
 fn a_station_that_may_not_send_stays_off_the_air() {
     let key = |privacy, key: &str| DmrEncoderSettings {
-        privacy,
-        key: key.to_owned(),
+        secrecy: under(privacy, key),
         ..simplex()
     };
     let refused = [
         DmrEncoderSettings::default(),
         DmrEncoderSettings { to: 0, ..simplex() },
-        key(DmrPrivacy::Basic, "12"),
+        key(DmrPrivacy::Basic, ""),
+        key(DmrPrivacy::Basic, "0"),
+        key(DmrPrivacy::Basic, "256"),
         key(DmrPrivacy::Basic, "+123"),
         key(DmrPrivacy::Enhanced, "1234"),
         DmrEncoderSettings {
@@ -309,37 +319,115 @@ fn a_station_that_may_not_send_stays_off_the_air() {
 }
 
 fn message(station: Station, message: &serde_json::Value) -> Vec<DvFrame> {
+    let settings = DmrDataSettings {
+        station,
+        ..DmrDataSettings::default()
+    };
+    hear(Vec::new(), &sent(&settings, message)).frames
+}
+
+fn sent(settings: &DmrDataSettings, message: &serde_json::Value) -> Vec<Sample> {
     let payload = dmr_data_encoder().compose(message).expect("composes");
-    let mut tx = DmrDataModulator::new(&DmrDataSettings { station }).expect("opens");
+    let mut tx = DmrDataModulator::new(settings).expect("opens");
     tx.submit(payload).expect("takes the message");
-    hear(Vec::new(), &burst(&mut tx)).frames
+    burst(&mut tx)
+}
+
+const FORMATS: [&str; 3] = ["motorola", "hytera", "standard"];
+const SAID: &str = "Tor 3 öffnen, bitte";
+
+fn read(frames: &[DvFrame]) -> &DvFrame {
+    let last = frames.last().expect("a message");
+    assert_eq!(last.crc_verified, Some(true));
+    assert_eq!((last.source, last.destination), (Some(ME), Some(91)));
+    last
 }
 
 #[test]
-fn a_text_arrives_whole_in_both_formats_and_every_mode() {
+fn a_text_arrives_whole_in_every_format_mode_and_delivery() {
     for mode in [DmrMode::Simplex, DmrMode::DualSlot, DmrMode::Repeater] {
-        for format in ["motorola", "standard"] {
-            for (call, group) in [("group", true), ("private", false)] {
+        for format in FORMATS {
+            for (call, delivery, group) in [
+                ("group", "unconfirmed", true),
+                ("private", "unconfirmed", false),
+                ("private", "confirmed", false),
+            ] {
                 let frames = message(
                     station(mode, DmrTxSlot::Two),
                     &json!({"kind": "text", "call": call, "to": 91, "format": format,
-                            "text": "Tor 3 öffnen, bitte"}),
+                            "delivery": delivery, "text": SAID}),
                 );
-                let text = frames
-                    .iter()
-                    .find(|frame| frame.opcode.as_deref() == Some("text message"))
-                    .expect("a text message");
-                let read = text.text.as_deref().expect("text");
-                assert_eq!(
-                    read.trim_start(),
-                    "Tor 3 öffnen, bitte",
-                    "{mode:?} {format}"
-                );
+                let frames: Vec<_> = frames
+                    .into_iter()
+                    .filter(|frame| frame.kind == DvFrameKind::Data)
+                    .collect();
+                let text = read(&frames);
+                assert_eq!(text.text.as_deref(), Some(SAID), "{mode:?} {format}");
                 assert_eq!(text.group_call, Some(group));
-                assert_eq!((text.source, text.destination), (Some(ME), Some(91)));
             }
         }
     }
+}
+
+#[test]
+fn an_encrypted_text_is_read_with_its_key_only() {
+    for (key, name) in [(ARC4, "ARC4"), (AES_128, "AES-128"), (AES_256, "AES-256")] {
+        let settings = DmrDataSettings {
+            station: station(DmrMode::Simplex, DmrTxSlot::One),
+            secrecy: enhanced(key),
+        };
+        let held = VoiceKey {
+            key_id: 4,
+            key: key.to_owned(),
+        };
+        for format in FORMATS {
+            let iq = sent(
+                &settings,
+                &json!({"kind": "text", "to": 91, "format": format, "text": SAID}),
+            );
+            let opened = hear(vec![held.clone()], &iq).frames;
+            assert_eq!(read(&opened).text.as_deref(), Some(SAID), "{name} {format}");
+            assert_eq!(read(&opened).cipher.as_deref(), Some(name));
+            let locked = hear(Vec::new(), &iq).frames;
+            assert_eq!(read(&locked).opcode.as_deref(), Some("encrypted data"));
+            assert_eq!(read(&locked).text, None);
+            assert_eq!(read(&locked).encrypted, Some(true));
+        }
+    }
+}
+
+#[test]
+fn a_text_under_a_basic_key_gives_the_key_away() {
+    for key in ["1", "4", "255"] {
+        for format in FORMATS {
+            let settings = DmrDataSettings {
+                station: station(DmrMode::Simplex, DmrTxSlot::One),
+                secrecy: under(DmrPrivacy::Basic, key),
+            };
+            let iq = sent(
+                &settings,
+                &json!({"kind": "text", "to": 91, "format": format, "text": SAID}),
+            );
+            let frames = hear(Vec::new(), &iq).frames;
+            assert_eq!(read(&frames).text.as_deref(), Some(SAID), "{key} {format}");
+            let name = format!("Basic Privacy {key}");
+            assert_eq!(read(&frames).cipher.as_deref(), Some(name.as_str()));
+        }
+    }
+}
+
+#[test]
+fn a_text_under_a_bad_key_is_not_sent_in_the_clear() {
+    let settings = DmrDataSettings {
+        station: station(DmrMode::Simplex, DmrTxSlot::One),
+        secrecy: enhanced("12"),
+    };
+    let payload = dmr_data_encoder()
+        .compose(&json!({"kind": "text", "text": SAID}))
+        .expect("composes");
+    let mut tx = DmrDataModulator::new(&settings).expect("opens");
+    assert!(tx.submit(payload).is_err());
+    assert!(burst(&mut tx).is_empty());
 }
 
 #[test]

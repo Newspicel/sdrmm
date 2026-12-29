@@ -745,6 +745,9 @@ impl Decoder {
             }
             DT_CSBK => self.csbk(&payload, errors)?,
             DT_MBC_HEADER => self.mbc_header(index, &payload, errors)?,
+            DT_MBC_CONTINUATION if self.awaits_unified_data(index) => {
+                self.block_frame(index, &payload, "unified data")?
+            }
             DT_MBC_CONTINUATION => self.mbc_continuation(index, &payload, errors)?,
             DT_DATA_HEADER => self.data_header(index, &payload, errors)?,
             DT_RATE_HALF_DATA => self.block_frame(index, &payload, "rate 1/2 data")?,
@@ -923,31 +926,40 @@ impl Decoder {
 
     fn data_header(&mut self, index: usize, payload: &[bool; 96], errors: u32) -> Option<DvFrame> {
         let mut frame = self.checked_block(payload, DATA_HEADER_MASK, errors)?;
+        frame.kind = DvFrameKind::Data;
+        if field_msb(payload, 4, 4) as u8 == packet::FORMAT_PROPRIETARY {
+            extension_frame(&mut self.slots[index].packet, payload, &mut frame);
+            return Some(frame);
+        }
         if let Some(header) = packet::Header::read(payload) {
             self.slots[index].packet.start(header);
         }
-        let format = field_msb(payload, 4, 4) as u8;
-        frame.kind = DvFrameKind::Data;
         frame.group_call = Some(payload[0]);
         frame.destination = Some(field_msb(payload, 16, 24));
         frame.source = Some(field_msb(payload, 40, 24));
-        frame.opcode = Some(data_format_name(format).to_owned());
-        frame.data = Some(format!(
-            "SAP {:X}, {} block(s)",
-            field_msb(payload, 8, 4),
-            field_msb(payload, 65, 7)
-        ));
+        let (name, readout) = packet::header_readout(payload);
+        frame.opcode = Some(name.to_owned());
+        frame.data = Some(readout);
         Some(frame)
+    }
+
+    fn awaits_unified_data(&self, index: usize) -> bool {
+        self.mbc_headers[index].is_none()
+            && self.slots[index]
+                .packet
+                .under_way()
+                .is_some_and(|header| matches!(header.shape, packet::Shape::Unified(_)))
     }
 
     /// The packet a block closes, where it is the last its header asked for. A block on its way
     /// to one is no news of its own; a block no header announced is reported as it stands.
     fn block_frame(&mut self, index: usize, decoded: &[bool], name: &str) -> Option<DvFrame> {
         pack_msb_into(decoded, &mut self.bytes);
-        if !self.slots[index].packet.assembling() {
+        if self.slots[index].packet.under_way().is_none() {
             return Some(data_block(decoded, name));
         }
-        let packet = self.slots[index].packet.block(&self.bytes)?;
+        let mut packet = self.slots[index].packet.block(&self.bytes)?;
+        packet.decipher(&self.keys);
         let mut frame = dv_frame(DvFrameKind::Data);
         packet_frame(&packet, &mut frame);
         Some(frame)
@@ -1776,19 +1788,6 @@ fn decode_channel_definition(
     })
 }
 
-fn data_format_name(format: u8) -> &'static str {
-    match format {
-        0 => "unified data transport header",
-        1 => "response header",
-        2 => "unconfirmed data header",
-        3 => "confirmed data header",
-        13 => "defined data header",
-        14 => "raw data header",
-        15 => "proprietary data header",
-        _ => "data header",
-    }
-}
-
 /// The packet a finished block closes, read in place of the block's own octets.
 fn packet_frame(packet: &packet::Packet, frame: &mut DvFrame) {
     frame.kind = DvFrameKind::Data;
@@ -1796,7 +1795,40 @@ fn packet_frame(packet: &packet::Packet, frame: &mut DvFrame) {
     frame.source = Some(packet.header.source);
     frame.destination = Some(packet.header.destination);
     frame.crc_verified = Some(packet.whole);
+    if let Some(cipher) = packet.cipher {
+        cipher_readout(cipher, frame);
+        frame.cipher.clone_from(&packet.undone);
+    }
     packet.content().apply(frame);
+}
+
+fn cipher_readout(cipher: packet::PacketCipher, frame: &mut DvFrame) {
+    frame.encrypted = Some(true);
+    frame.algorithm_id = Some(cipher.algorithm);
+    frame.key_id = Some(u16::from(cipher.key_id));
+    frame.message_indicator = (cipher.mi != 0).then(|| format!("{:08X}", cipher.mi));
+}
+
+/// A proprietary header names no radio of its own; its packet's first header did.
+fn extension_frame(assembly: &mut packet::Assembly, payload: &[bool; 96], frame: &mut DvFrame) {
+    if let Some(header) = assembly.under_way() {
+        frame.group_call = Some(header.group);
+        frame.source = Some(header.source);
+        frame.destination = Some(header.destination);
+    }
+    set_dmr_vendor(frame, field_msb(payload, 8, 8) as u8);
+    let name = match assembly.extend(payload) {
+        packet::Extension::Network => "network interface header",
+        packet::Extension::Cipher(cipher) => {
+            cipher_readout(cipher, frame);
+            "encryption header"
+        }
+        packet::Extension::Unknown => {
+            frame.data = Some(hex_bits(&payload[16..80]));
+            "proprietary data header"
+        }
+    };
+    frame.opcode = Some(name.to_owned());
 }
 
 fn data_block(payload: &[bool], name: &str) -> DvFrame {

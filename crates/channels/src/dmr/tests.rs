@@ -1930,7 +1930,7 @@ fn motorola_basic_privacy_is_deciphered_without_a_key() {
     assert!(
         frames
             .iter()
-            .any(|frame| frame.cipher.as_deref() == Some("Basic Privacy 2503")),
+            .any(|frame| frame.cipher.as_deref() == Some("Basic Privacy 4")),
         "the recovered key was never reported: {frames:?}"
     );
     assert_sounds_clear(&audio[audio.len() / 3..]);

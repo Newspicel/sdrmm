@@ -68,11 +68,11 @@ Enter `key ID` and hex key under **Keys** (`key ID:hex key` on Trunk system). Ke
 
 | Decoder | Hex digits |
 |---|---|
-| DMR | `10` ARC4, `32` AES-128, `64` AES-256 (Motorola Basic Privacy auto-recovers on first silence frame) |
+| DMR | `10` ARC4, `32` AES-128, `64` AES-256 (Motorola Basic Privacy needs no key) |
 | P25 Phase 1 | `10` ADP, `16` DES-OFB, `32` AES-128, `64` AES-256 |
 | NXDN | `<= 4` scrambler, `16` DES-OFB, `64` AES-256 |
 
-Late-entry DMR decrypts after two superframes when a single key matches. Unmatched encrypted calls stay muted.
+Late-entry DMR decrypts after two superframes when a single key matches. Unmatched encrypted calls stay muted. DMR texts and data use the same keys.
 
 ## Vocoder chip
 

@@ -475,7 +475,7 @@
         {
           "key": "privacy",
           "label": "Privacy",
-          "title": "Voice encryption. Not allowed on amateur bands.",
+          "title": "Encryption. Not allowed on amateur bands.",
           "control": {
             "type": "choice",
             "options": [
@@ -486,7 +486,7 @@
               {
                 "value": "basic",
                 "label": "Basic",
-                "title": "Motorola Basic Privacy, a 4 hex digit key"
+                "title": "Motorola Basic Privacy, key 1 to 255"
               },
               {
                 "value": "enhanced",
@@ -517,10 +517,10 @@
         {
           "key": "key",
           "label": "Key",
-          "title": "Basic 4 hex digits, ARC4 10, AES 32 or 64",
+          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, AES 32 or 64",
           "control": {
             "type": "text",
-            "placeholder": "hex digits",
+            "placeholder": "1 to 255, or hex digits",
             "optional": false,
             "secret": true,
             "max_len": 64
@@ -663,6 +663,11 @@
                 "title": "TMS over UDP 4007, called M-SMS on many radios"
               },
               {
+                "value": "hytera",
+                "label": "Hytera",
+                "title": "Short data, called H-SMS on many radios"
+              },
+              {
                 "value": "standard",
                 "label": "DMR standard",
                 "title": "ETSI TS 102 361-3 text"
@@ -670,6 +675,34 @@
             ]
           },
           "fallback": "motorola",
+          "when": [
+            {
+              "key": "kind",
+              "any_of": [
+                "text"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "delivery",
+          "label": "Delivery",
+          "title": "Private texts only",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "unconfirmed",
+                "label": "Unconfirmed"
+              },
+              {
+                "value": "confirmed",
+                "label": "Confirmed",
+                "title": "Asks the other radio to acknowledge every block"
+              }
+            ]
+          },
+          "fallback": "unconfirmed",
           "when": [
             {
               "key": "kind",
@@ -771,12 +804,78 @@
             "max": 16776415.0,
             "step": 1.0
           }
+        },
+        {
+          "key": "privacy",
+          "label": "Privacy",
+          "title": "Encryption. Not allowed on amateur bands.",
+          "control": {
+            "type": "choice",
+            "options": [
+              {
+                "value": "off",
+                "label": "Off"
+              },
+              {
+                "value": "basic",
+                "label": "Basic",
+                "title": "Motorola Basic Privacy, key 1 to 255"
+              },
+              {
+                "value": "enhanced",
+                "label": "Enhanced",
+                "title": "ARC4 (10 hex digits), AES-128 (32) or AES-256 (64)"
+              }
+            ]
+          }
+        },
+        {
+          "key": "key_id",
+          "label": "Key ID",
+          "control": {
+            "type": "number",
+            "min": 0.0,
+            "max": 255.0,
+            "step": 1.0
+          },
+          "when": [
+            {
+              "key": "privacy",
+              "any_of": [
+                "enhanced"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "key",
+          "label": "Key",
+          "title": "Basic 1 to 255 or 4 hex digits, ARC4 10, AES 32 or 64",
+          "control": {
+            "type": "text",
+            "placeholder": "1 to 255, or hex digits",
+            "optional": false,
+            "secret": true,
+            "max_len": 64
+          },
+          "when": [
+            {
+              "key": "privacy",
+              "any_of": [
+                "basic",
+                "enhanced"
+              ]
+            }
+          ]
         }
       ],
       "defaults": {
         "color_code": 1,
+        "key": "",
+        "key_id": 1,
         "mode": "simplex",
         "my_id": 0,
+        "privacy": "off",
         "slot": "one"
       }
     },

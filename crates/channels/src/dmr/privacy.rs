@@ -35,6 +35,54 @@ pub(crate) fn basic_keystream(key: u16) -> [u8; FRAME_BYTES] {
     ]
 }
 
+/// How many Basic keys a radio offers, numbered from 1.
+pub(crate) const BASIC_KEYS: u8 = 255;
+
+/// The 16 bits a radio masks with under key `number`: each bit of the number adds its own word,
+/// but for one run of sixteen that radios keep apart.
+pub(crate) fn basic_key(number: u8) -> u16 {
+    const IRREGULAR_FROM: u8 = 208;
+    const IRREGULAR: [u16; 16] = [
+        0x84D0, 0x85DF, 0x8AD3, 0x8BDC, 0xB6D5, 0xB7DA, 0xB8D6, 0xB9D9, 0xD0DA, 0xD1D5, 0xDED9,
+        0xDFD6, 0xE2DF, 0xE3D0, 0xECDC, 0xEDD3,
+    ];
+    const WORDS: [u16; 8] = [
+        0x1F00, 0xE300, 0x2503, 0x4A05, 0x2618, 0x4B28, 0x2B49, 0x4D89,
+    ];
+    let irregular = number
+        .checked_sub(IRREGULAR_FROM)
+        .and_then(|index| IRREGULAR.get(usize::from(index)));
+    if let Some(word) = irregular {
+        return *word;
+    }
+    WORDS
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| number >> bit & 1 == 1)
+        .fold(0, |key, (_, word)| key ^ word)
+}
+
+/// A Basic key as an operator writes it: its number in the radio, or its 4 hex digits.
+pub(crate) fn parse_basic_key(key: &str) -> Option<u16> {
+    if key.len() == 4 && key.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return u16::from_str_radix(key, 16).ok();
+    }
+    key.bytes()
+        .all(|digit| digit.is_ascii_digit())
+        .then(|| key.parse().ok().filter(|number| *number > 0))
+        .flatten()
+        .map(basic_key)
+}
+
+pub(crate) fn basic_name(key: u16) -> String {
+    (1..=BASIC_KEYS)
+        .find(|number| basic_key(*number) == key)
+        .map_or_else(
+            || format!("Basic Privacy {key:04X}"),
+            |number| format!("Basic Privacy {number}"),
+        )
+}
+
 /// Motorola masks silence like speech, so a masked silence frame carries the key three times
 /// over. The two copies that agree with the first are 32 bits of proof no speech frame forges.
 fn basic_key_from_silence(cipher: [u8; FRAME_BYTES]) -> Option<u16> {
@@ -101,7 +149,7 @@ impl CipherKey {
         }
     }
 
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Arc4(_) => "ARC4",
             Self::Aes128(_) => "AES-128",
@@ -119,10 +167,27 @@ impl CipherKey {
         }
     }
 
-    /// The keystream of one superframe, seven bytes per vocoder frame. ARC4 drops its first 256
-    /// bytes, AES in output feedback mode its first block.
+    /// The keystream of one superframe, seven bytes per vocoder frame.
     fn superframe(&self, mi: u32, stream: &mut [u8; SUPERFRAME_BYTES]) {
         stream.fill(0);
+        self.apply(mi, stream);
+    }
+
+    /// Takes the cipher off a packet. Without a message indicator AES ran on each block alone.
+    pub(crate) fn undo(&self, mi: u32, octets: &mut [u8]) {
+        match self {
+            Self::Aes128(aes) | Self::Aes256(aes) if mi == 0 => {
+                for block in octets.as_chunks_mut::<AES_BLOCK>().0 {
+                    aes.decrypt(block);
+                }
+            }
+            _ => self.apply(mi, octets),
+        }
+    }
+
+    /// Runs the keystream of `mi` over `octets`. ARC4 drops its first 256 bytes, AES in output
+    /// feedback mode its first block.
+    pub(crate) fn apply(&self, mi: u32, octets: &mut [u8]) {
         match self {
             Self::Arc4(key) => {
                 let mut seed = [0; ARC4_KEY_BYTES + 4];
@@ -130,14 +195,16 @@ impl CipherKey {
                 seed[ARC4_KEY_BYTES..].copy_from_slice(&mi.to_be_bytes());
                 let mut cipher = Rc4::keyed(&seed);
                 cipher.skip(ARC4_DROP);
-                cipher.apply(stream);
+                cipher.apply(octets);
             }
             Self::Aes128(aes) | Self::Aes256(aes) => {
                 let mut block = aes_iv(mi);
                 aes.encrypt(&mut block);
-                for chunk in stream.chunks_mut(AES_BLOCK) {
+                for chunk in octets.chunks_mut(AES_BLOCK) {
                     aes.encrypt(&mut block);
-                    chunk.copy_from_slice(&block[..chunk.len()]);
+                    for (octet, mask) in chunk.iter_mut().zip(block) {
+                        *octet ^= mask;
+                    }
                 }
             }
         }
@@ -398,7 +465,7 @@ impl Privacy {
     /// Names the cipher once the slot is undoing it.
     pub(super) fn label(&self) -> Option<String> {
         match &self.cipher {
-            Cipher::Basic(Some(key)) => Some(format!("Basic Privacy {key:04X}")),
+            Cipher::Basic(Some(key)) => Some(basic_name(*key)),
             Cipher::Keyed => self
                 .keystream
                 .as_ref()
@@ -411,6 +478,32 @@ impl Privacy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_basic_key_is_named_by_its_number_in_the_radio() {
+        for (number, word) in [
+            (1, 0x1F00),
+            (3, 0xFC00),
+            (56, 0x2735),
+            (127, 0xD57F),
+            (143, 0xDE8F),
+            (159, 0xF897),
+            (207, 0xF5C6),
+            (208, 0x84D0),
+            (223, 0xEDD3),
+            (224, 0x2DE8),
+            (255, 0x98F6),
+        ] {
+            assert_eq!(basic_key(number), word);
+            assert_eq!(parse_basic_key(&number.to_string()), Some(word));
+            assert_eq!(basic_name(word), format!("Basic Privacy {number}"));
+        }
+        assert_eq!(parse_basic_key("1F00"), Some(0x1F00));
+        assert_eq!(basic_name(0x1234), "Basic Privacy 1234");
+        for refused in ["", "0", "256", "+1", "12G4", "12345"] {
+            assert_eq!(parse_basic_key(refused), None, "{refused}");
+        }
+    }
 
     fn clean(bytes: [u8; FRAME_BYTES]) -> Frame {
         Frame {
@@ -440,7 +533,7 @@ mod tests {
         let mut frame = masked(SILENCE, basic_keystream(0xE300));
         assert!(privacy.decipher(0, 0, &mut frame, [0; 4], &[]));
         assert_eq!(pack_natural(&frame.info), SILENCE);
-        assert_eq!(privacy.label().as_deref(), Some("Basic Privacy E300"));
+        assert_eq!(privacy.label().as_deref(), Some("Basic Privacy 2"));
     }
 
     #[test]
