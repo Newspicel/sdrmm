@@ -21,7 +21,32 @@ pub const TDL_MAX_CMAC_PER_S: f64 = 2.0e8;
 const DIVERGE_NORM: f32 = 1e6;
 const SUPPRESSION_CAP_DB: f32 = 120.0;
 const ENERGY_RESYNC_SAMPLES: u32 = 4096;
+#[cfg(target_arch = "aarch64")]
 const NLMS_CHUNK: usize = 256;
+
+/// Split-plane taps, regressor and energy steps of one NLMS chunk.
+#[cfg(target_arch = "aarch64")]
+struct NlmsPlanes {
+    h_re: Vec<f32>,
+    h_im: Vec<f32>,
+    u_re: Vec<f32>,
+    u_im: Vec<f32>,
+    delta_energy: Vec<f64>,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl NlmsPlanes {
+    fn new(refs: usize, taps: usize) -> Self {
+        let span = refs * (NLMS_CHUNK + taps);
+        Self {
+            h_re: vec![0.0; refs * taps],
+            h_im: vec![0.0; refs * taps],
+            u_re: vec![0.0; span],
+            u_im: vec![0.0; span],
+            delta_energy: vec![0.0; NLMS_CHUNK],
+        }
+    }
+}
 
 pub struct TdlCanceller {
     primary: usize,
@@ -35,11 +60,8 @@ pub struct TdlCanceller {
     primary_cursor: usize,
     regressor: Vec<Complex<f32>>,
     h: Vec<Complex<f32>>,
-    h_re: Vec<f32>,
-    h_im: Vec<f32>,
-    u_re: Vec<f32>,
-    u_im: Vec<f32>,
-    delta_energy: Vec<f64>,
+    #[cfg(target_arch = "aarch64")]
+    planes: NlmsPlanes,
     p: Vec<Complex<f32>>,
     gain: Vec<Complex<f32>>,
     adaptation: Adaptation,
@@ -82,11 +104,8 @@ impl TdlCanceller {
             primary_cursor: 0,
             regressor: vec![ZERO; m],
             h: vec![ZERO; m],
-            h_re: vec![0.0; m],
-            h_im: vec![0.0; m],
-            u_re: vec![0.0; refs * (NLMS_CHUNK + taps)],
-            u_im: vec![0.0; refs * (NLMS_CHUNK + taps)],
-            delta_energy: vec![0.0; NLMS_CHUNK],
+            #[cfg(target_arch = "aarch64")]
+            planes: NlmsPlanes::new(refs, taps),
             p: vec![ZERO; m * m],
             gain: vec![ZERO; m],
             adaptation,
@@ -243,8 +262,8 @@ impl TdlCanceller {
         let quads_per_ref = taps / 4;
         let total_quads = refs * quads_per_ref;
         for (k, &c) in self.h.iter().enumerate() {
-            self.h_re[k] = c.re;
-            self.h_im[k] = c.im;
+            self.planes.h_re[k] = c.re;
+            self.planes.h_im[k] = c.im;
         }
         let mut diverged = false;
         let mut offset = 0;
@@ -264,7 +283,8 @@ impl TdlCanceller {
                     let base = k * stride + chunk;
                     let ring = &mut self.history[k * 2 * taps..(k + 1) * 2 * taps];
                     for t in 0..taps {
-                        let sample = Complex::new(self.u_re[base + t], self.u_im[base + t]);
+                        let sample =
+                            Complex::new(self.planes.u_re[base + t], self.planes.u_im[base + t]);
                         ring[t] = sample;
                         ring[t + taps] = sample;
                     }
@@ -274,8 +294,8 @@ impl TdlCanceller {
             } else {
                 out.push(ZERO);
                 self.reset();
-                self.h_re.fill(0.0);
-                self.h_im.fill(0.0);
+                self.planes.h_re.fill(0.0);
+                self.planes.h_im.fill(0.0);
                 if !diverged {
                     diverged = true;
                     self.resets += 1;
@@ -283,7 +303,11 @@ impl TdlCanceller {
                 offset += done + 1;
             }
         }
-        for (dst, (&re, &im)) in self.h.iter_mut().zip(self.h_re.iter().zip(&self.h_im)) {
+        for (dst, (&re, &im)) in self
+            .h
+            .iter_mut()
+            .zip(self.planes.h_re.iter().zip(&self.planes.h_im))
+        {
             *dst = Complex::new(re, im);
         }
         if diverged {
@@ -302,20 +326,20 @@ impl TdlCanceller {
         let refs = self.refs;
         let taps = self.taps;
         let stride = NLMS_CHUNK + taps;
-        self.delta_energy[..chunk].fill(0.0);
+        self.planes.delta_energy[..chunk].fill(0.0);
         for k in 0..refs {
             let lane = lanes[self.references[k]];
             let base = k * stride;
             let hist_start = k * 2 * taps + self.cursor;
             for t in 0..taps {
                 let sample = self.history[hist_start + t];
-                self.u_re[base + t] = sample.re;
-                self.u_im[base + t] = sample.im;
+                self.planes.u_re[base + t] = sample.re;
+                self.planes.u_im[base + t] = sample.im;
             }
             let src = &lane[offset..offset + chunk];
             let (quads, tail) = src.as_chunks::<4>();
-            let dst_re = &mut self.u_re[base + taps..base + taps + chunk];
-            let dst_im = &mut self.u_im[base + taps..base + taps + chunk];
+            let dst_re = &mut self.planes.u_re[base + taps..base + taps + chunk];
+            let dst_im = &mut self.planes.u_im[base + taps..base + taps + chunk];
             unsafe {
                 let mut sp = src.as_ptr().cast::<f32>();
                 let mut rp = dst_re.as_mut_ptr();
@@ -336,9 +360,9 @@ impl TdlCanceller {
             }
             let n = chunk & !3;
             unsafe {
-                let ur = self.u_re.as_ptr().add(base);
-                let ui = self.u_im.as_ptr().add(base);
-                let dp = self.delta_energy.as_mut_ptr();
+                let ur = self.planes.u_re.as_ptr().add(base);
+                let ui = self.planes.u_im.as_ptr().add(base);
+                let dp = self.planes.delta_energy.as_mut_ptr();
                 let mut i = 0;
                 while i < n {
                     let er = vld1q_f32(ur.add(i + taps));
@@ -358,11 +382,12 @@ impl TdlCanceller {
                 }
             }
             for i in n..chunk {
-                let er = self.u_re[base + i + taps];
-                let ei = self.u_im[base + i + taps];
-                let lr = self.u_re[base + i];
-                let li = self.u_im[base + i];
-                self.delta_energy[i] += f64::from(er * er + ei * ei) - f64::from(lr * lr + li * li);
+                let er = self.planes.u_re[base + i + taps];
+                let ei = self.planes.u_im[base + i + taps];
+                let lr = self.planes.u_re[base + i];
+                let li = self.planes.u_im[base + i];
+                self.planes.delta_energy[i] +=
+                    f64::from(er * er + ei * ei) - f64::from(lr * lr + li * li);
             }
         }
     }
@@ -386,8 +411,8 @@ impl TdlCanceller {
         let stride = NLMS_CHUNK + taps;
         let mut u_re_bases = [std::ptr::null::<f32>(); Q];
         let mut u_im_bases = [std::ptr::null::<f32>(); Q];
-        let ur_root = self.u_re.as_ptr();
-        let ui_root = self.u_im.as_ptr();
+        let ur_root = self.planes.u_re.as_ptr();
+        let ui_root = self.planes.u_im.as_ptr();
         let mut idx = 0;
         for k in 0..refs {
             for q in 0..quads_per_ref {
@@ -400,8 +425,8 @@ impl TdlCanceller {
         unsafe {
             let mut hr = [vdupq_n_f32(0.0); Q];
             let mut hi = [vdupq_n_f32(0.0); Q];
-            let h_re_ptr = self.h_re.as_mut_ptr();
-            let h_im_ptr = self.h_im.as_mut_ptr();
+            let h_re_ptr = self.planes.h_re.as_mut_ptr();
+            let h_im_ptr = self.planes.h_im.as_mut_ptr();
             for q in 0..Q {
                 hr[q] = vld1q_f32(h_re_ptr.add(q * 4));
                 hi[q] = vld1q_f32(h_im_ptr.add(q * 4));
@@ -418,7 +443,7 @@ impl TdlCanceller {
             let out_ptr = out.as_mut_ptr().add(base_out_len);
             let mut done = 0;
             while done < chunk {
-                ref_energy += *self.delta_energy.get_unchecked(done);
+                ref_energy += *self.planes.delta_energy.get_unchecked(done);
                 energy_age += 1;
                 if energy_age >= ENERGY_RESYNC_SAMPLES || ref_energy < 0.0 {
                     let mut total = 0.0f64;
@@ -550,15 +575,15 @@ impl TdlCanceller {
         let taps = self.taps;
         let quads_per_ref = taps / 4;
         let stride = NLMS_CHUNK + taps;
-        let ur_root = self.u_re.as_ptr();
-        let ui_root = self.u_im.as_ptr();
-        let h_re_ptr = self.h_re.as_mut_ptr();
-        let h_im_ptr = self.h_im.as_mut_ptr();
+        let ur_root = self.planes.u_re.as_ptr();
+        let ui_root = self.planes.u_im.as_ptr();
+        let h_re_ptr = self.planes.h_re.as_mut_ptr();
+        let h_im_ptr = self.planes.h_im.as_mut_ptr();
         let diverge_sq = DIVERGE_NORM * DIVERGE_NORM;
         let mut done = 0;
         unsafe {
             while done < chunk {
-                self.ref_energy += self.delta_energy[done];
+                self.ref_energy += self.planes.delta_energy[done];
                 self.energy_age += 1;
                 if self.energy_age >= ENERGY_RESYNC_SAMPLES || self.ref_energy < 0.0 {
                     let mut total = 0.0f64;

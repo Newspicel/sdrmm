@@ -3,7 +3,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use bytemuck::Pod;
@@ -12,7 +12,6 @@ use wgpu::util::DeviceExt;
 use super::{Context, bind, buffer};
 
 const MAX_GROUPS_PER_DIMENSION: u64 = 65_535;
-const PATIENCE: Duration = Duration::from_secs(2);
 pub(crate) const PENDING: u8 = 0;
 pub(crate) const MAPPED: u8 = 1;
 pub(crate) const FAILED: u8 = 2;
@@ -166,7 +165,7 @@ impl Readback {
             .device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
-                timeout: Some(PATIENCE),
+                timeout: Some(context.patience),
             })
             .map_err(|error| format!("wait for the GPU: {error}"))?;
         settle(context, &self.state)
@@ -334,7 +333,7 @@ fn rearm(buffer: &wgpu::Buffer, state: &Arc<AtomicU8>) {
 }
 
 pub(crate) fn settle(context: &Context, state: &AtomicU8) -> Result<(), String> {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + context.patience;
     loop {
         match state.load(Ordering::Acquire) {
             MAPPED => return Ok(()),

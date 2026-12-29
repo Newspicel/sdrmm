@@ -1,4 +1,11 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+const PATIENCE: Duration = Duration::from_secs(2);
+/// A software adapter shares its cores with everything else, so a slow answer is no fault.
+const SOFTWARE_PATIENCE: Duration = Duration::from_secs(60);
 
 pub(crate) fn context() -> Result<&'static Arc<Context>, &'static str> {
     static CONTEXT: OnceLock<Result<Arc<Context>, String>> = OnceLock::new();
@@ -23,6 +30,7 @@ pub(crate) struct Context {
     queue: wgpu::Queue,
     adapter_name: String,
     unified: bool,
+    patience: Duration,
 }
 
 impl Context {
@@ -80,6 +88,7 @@ impl Context {
             queue,
             adapter_name: info.name,
             unified,
+            patience: patience(info.device_type),
         })
     }
 
@@ -91,6 +100,13 @@ impl Context {
     /// writes in place instead of copies of them.
     pub(crate) const fn unified(&self) -> bool {
         self.unified
+    }
+}
+
+const fn patience(adapter: wgpu::DeviceType) -> Duration {
+    match adapter {
+        wgpu::DeviceType::Cpu => SOFTWARE_PATIENCE,
+        _ => PATIENCE,
     }
 }
 

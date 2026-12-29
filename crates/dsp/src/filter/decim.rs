@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use num_complex::Complex;
 
 use crate::{
-    filter::fir::{DelayLine, GROUP_BLOCKS, Sample, StreamFir},
+    filter::fir::{DelayLine, GROUP_BLOCKS, RealToComplex, Sample, StreamFir},
     tuning::nco::Nco,
 };
 
@@ -60,10 +60,7 @@ impl RealDecimator {
 
 #[derive(Clone, Debug)]
 struct MixBand {
-    rows: Vec<(usize, std::ops::Range<usize>)>,
-    taps_re: Vec<f32>,
-    taps_im: Vec<f32>,
-    reach: usize,
+    taps: RealToComplex,
     out_nco: Nco,
     step: f64,
     phase_turns: f64,
@@ -72,46 +69,21 @@ struct MixBand {
 impl MixBand {
     fn new(taps: &[f32], factor: usize, stride: usize, freq_hz: f64, rate: f64) -> Self {
         let step = freq_hz / rate;
-        let len = taps.len();
-        let mut rev_re = Vec::with_capacity(len);
-        let mut rev_im = Vec::with_capacity(len);
-        for k in (0..len).rev() {
-            let angle = TAU * k as f64 * step;
-            let (sin, cos) = angle.sin_cos();
-            let h = f64::from(taps[k]);
-            rev_re.push((h * cos) as f32);
-            rev_im.push((-h * sin) as f32);
-        }
-        let mut rows = Vec::with_capacity(factor);
-        let mut taps_re = Vec::with_capacity(len);
-        let mut taps_im = Vec::with_capacity(len);
-        let mut farthest = 0usize;
-        for phase in 0..factor.min(len) {
-            let phase_re: Vec<f32> = rev_re[phase..].iter().step_by(factor).copied().collect();
-            let phase_im: Vec<f32> = rev_im[phase..].iter().step_by(factor).copied().collect();
-            let is_nonzero = |i: usize| phase_re[i] != 0.0 || phase_im[i] != 0.0;
-            let Some(first) = (0..phase_re.len()).find(|&i| is_nonzero(i)) else {
-                continue;
-            };
-            let last = (0..phase_re.len())
-                .rfind(|&i| is_nonzero(i))
-                .unwrap_or(first);
-            let start = taps_re.len();
-            taps_re.extend_from_slice(&phase_re[first..=last]);
-            taps_im.extend_from_slice(&phase_im[first..=last]);
-            let offset = phase * stride + first;
-            farthest = farthest.max(offset + (last - first));
-            rows.push((offset, start..taps_re.len()));
-        }
+        let mixed: Vec<Complex<f32>> = taps
+            .iter()
+            .enumerate()
+            .map(|(k, &tap)| {
+                let (sin, cos) = (TAU * k as f64 * step).sin_cos();
+                let tap = f64::from(tap);
+                Complex::new((tap * cos) as f32, (-tap * sin) as f32)
+            })
+            .collect();
         let out_step = factor as f64 * step;
         let wrapped = out_step - out_step.round();
         let mut out_nco = Nco::new(0.0, 1.0);
         out_nco.set_turns(wrapped);
         Self {
-            rows,
-            taps_re,
-            taps_im,
-            reach: farthest + f32::LANES,
+            taps: RealToComplex::new(&mixed, factor, stride),
             out_nco,
             step,
             phase_turns: 0.0,
@@ -119,39 +91,8 @@ impl MixBand {
     }
 
     fn emit(&self, rows: &[f32], out: &mut [Complex<f32>]) {
-        if out.is_empty() {
-            return;
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            crate::filter::fir::real_to_complex_blocks(
-                rows,
-                &self.rows,
-                &self.taps_re,
-                &self.taps_im,
-                self.reach,
-                out,
-            );
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            for (index, slot) in out.iter_mut().enumerate() {
-                let mut re = 0.0f32;
-                let mut im = 0.0f32;
-                for (offset, range) in &self.rows {
-                    let src = &rows[index + *offset..];
-                    for (k, (&tr, &ti)) in self.taps_re[range.clone()]
-                        .iter()
-                        .zip(&self.taps_im[range.clone()])
-                        .enumerate()
-                    {
-                        let x = src[k];
-                        re = crate::math::fastmath::madd(x, tr, re);
-                        im = crate::math::fastmath::madd(x, ti, im);
-                    }
-                }
-                *slot = Complex::new(re, im);
-            }
+        if !out.is_empty() {
+            self.taps.process(rows, out);
         }
     }
 

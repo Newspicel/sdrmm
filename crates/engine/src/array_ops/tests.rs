@@ -96,6 +96,15 @@ fn refusal(result: Result<(), EngineError>) -> String {
     }
 }
 
+/// The array's own controller takes the edit lock now and then, and a step gives way to it.
+fn step_gain(engine: &Engine, db: f64) {
+    wait_for("a gain step", || match engine.step_array_gain(ARRAY, db) {
+        Err(EngineError::Array(sdrmm_wire::ArrayFailure::Busy)) => None,
+        Err(error) => panic!("a gain step: {error}"),
+        Ok(()) => Some(()),
+    });
+}
+
 fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -1777,7 +1786,7 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
             Err(EngineError::Array(sdrmm_wire::ArrayFailure::Busy))
         ));
     }
-    engine.step_array_gain(ARRAY, 20.0).expect("a gain step");
+    step_gain(&engine, 20.0);
     let status = engine.array_statuses().remove(0);
     assert_eq!(status.center_hz, 434.5e6);
     assert_eq!(status.gain, ArrayGain::Auto);
@@ -1793,9 +1802,7 @@ fn an_auto_gain_step_keeps_the_operators_center_and_waits_its_turn() {
             },
         )
         .expect("the operator takes the gain");
-    engine
-        .step_array_gain(ARRAY, 10.0)
-        .expect("a late step is dropped");
+    step_gain(&engine, 10.0);
     assert_eq!(engine.array_statuses()[0].gain_db, Some(30.0));
     engine.remove_array(ARRAY).expect("the array stops");
     engine.remove_device_set(ds).expect("closes");
@@ -1813,7 +1820,7 @@ fn a_returning_radio_takes_the_gain_auto_moved_to_while_it_was_gone() {
         ..kraken_spec(ds)
     };
     engine.apply_array(spec).expect("the array starts");
-    engine.step_array_gain(ARRAY, 20.0).expect("a gain step");
+    step_gain(&engine, 20.0);
     engine.mark_device_fault(ds, sdrmm_device::DeviceError::Io("pulled".to_owned()));
     engine.lock().arrays[ARRAY].board.control().gain_db = Some(30.0);
     engine.reconnect(ds);

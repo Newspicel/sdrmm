@@ -1,6 +1,7 @@
 mod design;
 mod kernel;
 mod line;
+mod mix;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod plan;
@@ -23,8 +24,7 @@ pub use design::{
 pub(crate) use design::{blackman_taps, reversed_branch};
 pub(crate) use kernel::{Accumulate, GROUP_BLOCKS, Isa, Sample, plane_interpolated};
 pub(crate) use line::DelayLine;
-#[cfg(target_arch = "aarch64")]
-pub(crate) use neon::real_to_complex_blocks;
+pub(crate) use mix::RealToComplex;
 #[cfg(test)]
 pub(crate) use ragged::in_ragged_blocks;
 pub(crate) use stream::StreamFir;
