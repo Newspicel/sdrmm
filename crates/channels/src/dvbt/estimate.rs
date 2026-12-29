@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use num_complex::Complex;
-use sdrmm_dsp::math::fft::Transform;
+use sdrmm_dsp::math::{complex::sum_norm_sqr, fft::Transform};
 use sdrmm_modem::ofdm::wiener::{Design, FrequencyFilter, measure_span};
 
 use super::mapping::Mapping;
@@ -41,12 +41,13 @@ pub struct ChannelEstimator {
 
 impl ChannelEstimator {
     pub fn new(carriers: usize) -> Self {
-        let grid = carriers.div_ceil(GRID);
+        let grid = (carriers - 1) / GRID + 1;
+        let sparse_len = (carriers - 1) / SCATTER + 1;
         let profile = grid.next_power_of_two();
         Self {
-            held: vec![Complex::new(0.0, 0.0); carriers],
+            held: vec![Complex::new(0.0, 0.0); grid],
             continual: Vec::with_capacity(carriers),
-            sparse: vec![Complex::new(0.0, 0.0); carriers],
+            sparse: vec![Complex::new(0.0, 0.0); sparse_len],
             estimates: vec![Complex::new(0.0, 0.0); carriers],
             seen: 0,
             last_phase: None,
@@ -94,25 +95,25 @@ impl ChannelEstimator {
         }
         let first = GRID * phase;
         let sparse_count = (map.carriers - 1 - first) / SCATTER + 1;
-        for k in (first..map.carriers).step_by(SCATTER) {
-            self.sparse[k] = measure(k);
+        for (m, slot) in self.sparse.iter_mut().enumerate().take(sparse_count) {
+            *slot = measure(first + m * SCATTER);
         }
         if self.seen != ALL_PHASES {
             let sparse = &self.sparse;
             self.span = measure_span(
                 &mut self.profile,
                 &mut self.inverse,
-                |m| sparse[first + m * SCATTER],
+                |m| sparse[m],
                 sparse_count,
                 map.fft as f32 / SCATTER as f32,
                 symbol.guard,
             );
         }
-        let noise = self.relative_noise(symbol.noise, first);
+        let noise = self.relative_noise(symbol.noise, sparse_count);
         self.prepare(map, symbol.guard, noise);
         let held_wins = self.seen == ALL_PHASES && self.held_predicts_better(map, phase, &measure);
-        for k in (first..map.carriers).step_by(SCATTER) {
-            self.held[k] = self.sparse[k];
+        for m in 0..sparse_count {
+            self.held[phase + 4 * m] = self.sparse[m];
         }
         self.continual.clear();
         self.continual
@@ -121,7 +122,7 @@ impl ChannelEstimator {
         if held_wins {
             let held = &self.held;
             self.held_filter.apply(
-                |m| held[m * GRID],
+                |m| held[m],
                 0,
                 held_count(map),
                 &mut self.estimates[..map.carriers],
@@ -129,7 +130,7 @@ impl ChannelEstimator {
         } else {
             let sparse = &self.sparse;
             self.sparse_filter.apply(
-                |m| sparse[first + m * SCATTER],
+                |m| sparse[m],
                 first,
                 sparse_count,
                 &mut self.estimates[..map.carriers],
@@ -140,7 +141,7 @@ impl ChannelEstimator {
             self.span = measure_span(
                 &mut self.profile,
                 &mut self.inverse,
-                |m| held[m * GRID],
+                |m| held[m],
                 held_count(map),
                 map.fft as f32 / GRID as f32,
                 symbol.guard,
@@ -149,10 +150,9 @@ impl ChannelEstimator {
         held_wins
     }
 
-    fn relative_noise(&self, noise: f32, first: usize) -> f32 {
-        let anchors = self.sparse[first..].iter().step_by(SCATTER);
-        let count = anchors.len().max(1) as f32;
-        let power = anchors.map(Complex::norm_sqr).sum::<f32>() / count;
+    fn relative_noise(&self, noise: f32, sparse_count: usize) -> f32 {
+        let count = sparse_count.max(1) as f32;
+        let power = sum_norm_sqr(&self.sparse[..sparse_count]) / count;
         if noise > 0.0 && power > 0.0 {
             (PILOT_NOISE * noise / power).max(NOISE_FLOOR)
         } else {
@@ -186,7 +186,7 @@ impl ChannelEstimator {
             let (sin, cos) = (TAU * cycles * bin as f64).sin_cos();
             Complex::new(cos as f32, sin as f32)
         };
-        let (sin, cos) = (TAU * cycles).sin_cos();
+        let (sin, cos) = (TAU * cycles * GRID as f64).sin_cos();
         let step = Complex::new(cos, sin);
         let start = turn(0);
         let mut rotor = Complex::new(f64::from(start.re), f64::from(start.im));
@@ -209,9 +209,7 @@ impl ChannelEstimator {
         let size = turn.norm();
         if size > 0.0 && size.is_finite() {
             let unit = turn / size;
-            for value in &mut self.held {
-                *value *= unit;
-            }
+            rotate_const_in_place(&mut self.held, unit);
         }
     }
 
@@ -223,8 +221,8 @@ impl ChannelEstimator {
     ) -> bool {
         let first = GRID * phase;
         let sparse_count = (map.carriers - 1 - first) / SCATTER + 1;
-        let held = |m: usize| self.held[m * GRID];
-        let sparse = |m: usize| self.sparse[first + m * SCATTER];
+        let held = |m: usize| self.held[m];
+        let sparse = |m: usize| self.sparse[m];
         let (held_error, sparse_error) = map
             .continual
             .iter()
@@ -244,6 +242,36 @@ impl ChannelEstimator {
 
 fn held_count(map: &Mapping) -> usize {
     (map.carriers - 1) / GRID + 1
+}
+
+fn rotate_const_in_place(values: &mut [Complex<f32>], unit: Complex<f32>) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            float32x4x2_t, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld2q_f32, vmulq_f32, vst2q_f32,
+        };
+        let (blocks, tail) = values.as_chunks_mut::<4>();
+        unsafe {
+            let ur = vdupq_n_f32(unit.re);
+            let ui = vdupq_n_f32(unit.im);
+            for block in blocks {
+                let p = block.as_mut_ptr().cast::<f32>();
+                let v = vld2q_f32(p);
+                let re = vfmsq_f32(vmulq_f32(v.0, ur), v.1, ui);
+                let im = vfmaq_f32(vmulq_f32(v.1, ur), v.0, ui);
+                vst2q_f32(p, float32x4x2_t(re, im));
+            }
+        }
+        for value in tail {
+            *value *= unit;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for value in values {
+            *value *= unit;
+        }
+    }
 }
 
 #[cfg(test)]

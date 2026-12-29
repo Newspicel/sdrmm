@@ -4,7 +4,7 @@ use sdrmm_dsp::{DcBlocker, FmDemod, Pll, RealDecimator, fast_arg};
 use super::{AngleKind, AngleParams};
 use crate::analog::{
     filter::Band,
-    stage::{LOOP_DAMPING, audio_or_copy, band_or_copy, message_filter},
+    stage::{LOOP_DAMPING, message_filter},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,30 +107,42 @@ impl AngleDemod {
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
-        band_or_copy(self.band.as_mut(), iq, &mut self.filtered);
-        self.detected.clear();
+        let input = if let Some(band) = self.band.as_mut() {
+            band.process(iq, &mut self.filtered);
+            &self.filtered
+        } else {
+            iq
+        };
+        let target = if self.audio.is_some() {
+            &mut self.detected
+        } else {
+            &mut *out
+        };
+        target.clear();
         match &mut self.reader {
-            Reader::Differential(fm) => fm.process(&self.filtered, &mut self.detected),
-            Reader::Argument { scale } => self
-                .detected
-                .extend(self.filtered.iter().map(|&z| fast_arg(z) * *scale)),
+            Reader::Differential(fm) => fm.process(input, target),
+            Reader::Argument { scale } => {
+                target.extend(input.iter().map(|&z| fast_arg(z) * *scale));
+            }
             Reader::LoopFrequency { pll, scale } => {
-                self.detected.extend(self.filtered.iter().map(|&z| {
+                target.extend(input.iter().map(|&z| {
                     let _ = pll.process(z);
                     (pll.increment_norm() * *scale) as f32
                 }));
             }
             Reader::LoopArgument { pll, scale } => {
-                self.detected.extend(self.filtered.iter().map(|&z| {
+                target.extend(input.iter().map(|&z| {
                     let reference = pll.process(z);
                     fast_arg(z * reference.conj()) * *scale
                 }));
             }
         }
         if let Some(dc) = self.dc.as_mut() {
-            dc.process(&mut self.detected);
+            dc.process(target);
         }
-        audio_or_copy(self.audio.as_mut(), &self.detected, out);
+        if let Some(audio) = self.audio.as_mut() {
+            audio.process(&self.detected, out);
+        }
     }
 
     #[must_use]

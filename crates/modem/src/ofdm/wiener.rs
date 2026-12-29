@@ -145,14 +145,14 @@ impl FrequencyFilter {
             out.fill(Complex::new(0.0, 0.0));
             return;
         };
-        if count < TAPS {
+        if count < TAPS || out.is_empty() {
             out.fill(Complex::new(0.0, 0.0));
             return;
         }
         let spacing = design.spacing;
         let max_start = count - TAPS;
         let max_class = spacing * (TAPS - 1);
-        let mut start = 0usize;
+        let len = out.len();
         let mut ar = [0.0f32; TAPS];
         let mut ai = [0.0f32; TAPS];
         for i in 0..TAPS {
@@ -160,57 +160,160 @@ impl FrequencyFilter {
             ar[i] = a.re;
             ai[i] = a.im;
         }
-        let mut nearest = 0usize;
-        let mut rem = 0usize;
-        for (k, slot) in out.iter_mut().enumerate() {
-            if k >= first {
-                if k > first {
-                    rem += 1;
-                    if rem == spacing {
-                        rem = 0;
-                        nearest += 1;
-                    }
-                }
-                let next_start = (nearest + 1).saturating_sub(TAPS / 2).min(max_start);
-                if next_start != start {
-                    if next_start == start + 1 {
-                        ar.copy_within(1.., 0);
-                        ai.copy_within(1.., 0);
-                        let a = anchors(next_start + TAPS - 1);
-                        ar[TAPS - 1] = a.re;
-                        ai[TAPS - 1] = a.im;
-                    } else {
-                        for i in 0..TAPS {
-                            let a = anchors(next_start + i);
-                            ar[i] = a.re;
-                            ai[i] = a.im;
-                        }
-                    }
-                    start = next_start;
+        if max_start == 0 {
+            for (k, slot) in out.iter_mut().enumerate() {
+                let class = if k <= first {
+                    0
+                } else {
+                    (k - first).min(max_class)
+                };
+                *slot = dot8(&self.weights_re[class], &self.weights_im[class], &ar, &ai);
+            }
+            return;
+        }
+        let half = TAPS / 2;
+        let interior_start = (first + half * spacing).min(len);
+        for (k, slot) in out[..interior_start].iter_mut().enumerate() {
+            let class = k.saturating_sub(first);
+            *slot = dot8(&self.weights_re[class], &self.weights_im[class], &ar, &ai);
+        }
+        let interior_groups = max_start.saturating_sub(1);
+        let interior_end = (interior_start + interior_groups * spacing).min(len);
+        let full_groups = (interior_end - interior_start) / spacing;
+        let base_class = (half - 1) * spacing;
+        let mut k = interior_start;
+        let mut start = 0usize;
+        for group in 0..full_groups {
+            start = group + 1;
+            ar.copy_within(1.., 0);
+            ai.copy_within(1.., 0);
+            let a = anchors(start + TAPS - 1);
+            ar[TAPS - 1] = a.re;
+            ai[TAPS - 1] = a.im;
+            dot8_block(
+                &self.weights_re[base_class..base_class + spacing],
+                &self.weights_im[base_class..base_class + spacing],
+                &ar,
+                &ai,
+                &mut out[k..k + spacing],
+            );
+            k += spacing;
+        }
+        if k < len {
+            let next_start = if k < interior_end {
+                start + 1
+            } else {
+                max_start
+            };
+            if next_start == start + 1 {
+                ar.copy_within(1.., 0);
+                ai.copy_within(1.., 0);
+                let a = anchors(next_start + TAPS - 1);
+                ar[TAPS - 1] = a.re;
+                ai[TAPS - 1] = a.im;
+            } else if next_start != start {
+                for i in 0..TAPS {
+                    let a = anchors(next_start + i);
+                    ar[i] = a.re;
+                    ai[i] = a.im;
                 }
             }
-            let base = first + start * spacing;
-            let class = if k <= base {
-                0
-            } else {
-                (k - base).min(max_class)
-            };
-            *slot = dot8(&self.weights_re[class], &self.weights_im[class], &ar, &ai);
+            let base = first + next_start * spacing;
+            for (offset, slot) in out[k..].iter_mut().enumerate() {
+                let idx = k + offset;
+                let class = if idx <= base {
+                    0
+                } else {
+                    (idx - base).min(max_class)
+                };
+                *slot = dot8(&self.weights_re[class], &self.weights_im[class], &ar, &ai);
+            }
         }
     }
 }
 
 #[inline(always)]
 fn dot8(wr: &[f32; TAPS], wi: &[f32; TAPS], ar: &[f32; TAPS], ai: &[f32; TAPS]) -> Complex<f32> {
-    let mut re = 0.0f32;
-    let mut im = 0.0f32;
-    for i in 0..TAPS {
-        re = sdrmm_dsp::madd(wr[i], ar[i], re);
-        re = sdrmm_dsp::madd(-wi[i], ai[i], re);
-        im = sdrmm_dsp::madd(wr[i], ai[i], im);
-        im = sdrmm_dsp::madd(wi[i], ar[i], im);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddvq_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vmulq_f32};
+        unsafe {
+            let wr0 = vld1q_f32(wr.as_ptr());
+            let wr1 = vld1q_f32(wr.as_ptr().add(4));
+            let wi0 = vld1q_f32(wi.as_ptr());
+            let wi1 = vld1q_f32(wi.as_ptr().add(4));
+            let ar0 = vld1q_f32(ar.as_ptr());
+            let ar1 = vld1q_f32(ar.as_ptr().add(4));
+            let ai0 = vld1q_f32(ai.as_ptr());
+            let ai1 = vld1q_f32(ai.as_ptr().add(4));
+            let re = vfmsq_f32(
+                vfmaq_f32(vfmsq_f32(vmulq_f32(wr0, ar0), wi0, ai0), wr1, ar1),
+                wi1,
+                ai1,
+            );
+            let im = vfmaq_f32(
+                vfmaq_f32(vfmaq_f32(vmulq_f32(wr0, ai0), wi0, ar0), wr1, ai1),
+                wi1,
+                ar1,
+            );
+            Complex::new(vaddvq_f32(re), vaddvq_f32(im))
+        }
     }
-    Complex::new(re, im)
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut re = 0.0f32;
+        let mut im = 0.0f32;
+        for i in 0..TAPS {
+            re = sdrmm_dsp::madd(wr[i], ar[i], re);
+            re = sdrmm_dsp::madd(-wi[i], ai[i], re);
+            im = sdrmm_dsp::madd(wr[i], ai[i], im);
+            im = sdrmm_dsp::madd(wi[i], ar[i], im);
+        }
+        Complex::new(re, im)
+    }
+}
+
+#[inline(always)]
+fn dot8_block(
+    wr: &[[f32; TAPS]],
+    wi: &[[f32; TAPS]],
+    ar: &[f32; TAPS],
+    ai: &[f32; TAPS],
+    out: &mut [Complex<f32>],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddvq_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vmulq_f32};
+        unsafe {
+            let ar0 = vld1q_f32(ar.as_ptr());
+            let ar1 = vld1q_f32(ar.as_ptr().add(4));
+            let ai0 = vld1q_f32(ai.as_ptr());
+            let ai1 = vld1q_f32(ai.as_ptr().add(4));
+            for ((slot, r), m) in out.iter_mut().zip(wr).zip(wi) {
+                let wr0 = vld1q_f32(r.as_ptr());
+                let wr1 = vld1q_f32(r.as_ptr().add(4));
+                let wi0 = vld1q_f32(m.as_ptr());
+                let wi1 = vld1q_f32(m.as_ptr().add(4));
+                let re = vfmsq_f32(
+                    vfmaq_f32(vfmsq_f32(vmulq_f32(wr0, ar0), wi0, ai0), wr1, ar1),
+                    wi1,
+                    ai1,
+                );
+                let im = vfmaq_f32(
+                    vfmaq_f32(vfmaq_f32(vmulq_f32(wr0, ai0), wi0, ar0), wr1, ai1),
+                    wi1,
+                    ar1,
+                );
+                *slot = Complex::new(vaddvq_f32(re), vaddvq_f32(im));
+            }
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for ((slot, r), m) in out.iter_mut().zip(wr).zip(wi) {
+            *slot = dot8(r, m, ar, ai);
+        }
+    }
 }
 
 /// The first and last path delay of a pilot response, `None` for silence.
@@ -222,7 +325,9 @@ pub fn measure_span(
     period: f32,
     guard: usize,
 ) -> Option<(f32, f32)> {
-    profile.fill(Complex::new(0.0, 0.0));
+    if count < profile.len() {
+        profile[count..].fill(Complex::new(0.0, 0.0));
+    }
     if count > 0 {
         let step_angle = TAU / count as f64;
         let (sin_s, cos_s) = step_angle.sin_cos();
@@ -238,7 +343,7 @@ pub fn measure_span(
         }
     }
     inverse.process(profile);
-    let strongest = profile.iter().map(Complex::norm_sqr).fold(0.0f32, f32::max);
+    let strongest = max_norm_sqr(profile);
     if !(strongest > 0.0 && strongest.is_finite()) {
         return None;
     }
@@ -261,6 +366,47 @@ pub fn measure_span(
         .chain((first_late..len).rev())
         .find(strong)?;
     Some((delay(first), delay(last).max(delay(first))))
+}
+
+fn max_norm_sqr(samples: &[Complex<f32>]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vdupq_n_f32, vfmaq_f32, vld2q_f32, vmaxnmq_f32, vmaxnmvq_f32, vmulq_f32,
+        };
+        let (blocks, rest) = samples.as_chunks::<8>();
+        let mut best = unsafe {
+            let mut m0 = vdupq_n_f32(0.0);
+            let mut m1 = vdupq_n_f32(0.0);
+            for block in blocks {
+                let p = block.as_ptr().cast::<f32>();
+                let v0 = vld2q_f32(p);
+                let v1 = vld2q_f32(p.add(8));
+                let n0 = vfmaq_f32(vmulq_f32(v0.1, v0.1), v0.0, v0.0);
+                let n1 = vfmaq_f32(vmulq_f32(v1.1, v1.1), v1.0, v1.0);
+                m0 = vmaxnmq_f32(m0, n0);
+                m1 = vmaxnmq_f32(m1, n1);
+            }
+            let (quads, tail) = rest.as_chunks::<4>();
+            for quad in quads {
+                let v = vld2q_f32(quad.as_ptr().cast());
+                m0 = vmaxnmq_f32(m0, vfmaq_f32(vmulq_f32(v.1, v.1), v.0, v.0));
+            }
+            let mut peak = vmaxnmvq_f32(vmaxnmq_f32(m0, m1));
+            for sample in tail {
+                peak = peak.max(sample.norm_sqr());
+            }
+            peak
+        };
+        if best < 0.0 {
+            best = 0.0;
+        }
+        best
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        samples.iter().map(Complex::norm_sqr).fold(0.0f32, f32::max)
+    }
 }
 
 type Matrix = [[Complex<f64>; TAPS]; TAPS];

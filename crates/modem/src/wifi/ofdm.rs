@@ -26,6 +26,7 @@ use super::{
 pub use self::demap::map as map_point;
 
 const LTF_SEARCH: usize = 320;
+const CORR_FFT: usize = 512;
 const BACKOFF: usize = 3;
 const SIGNAL_BITS: usize = 24;
 const RATE_BITS: usize = 4;
@@ -60,6 +61,7 @@ enum Outcome {
 
 struct Scratch {
     derotated: [Complex<f32>; LTF_SEARCH + 2 * FFT],
+    corr_buf: [Complex<f32>; CORR_FFT],
     scores: [f32; LTF_SEARCH + FFT],
     received: [f32; MAX_CODED_BITS],
     coded: Vec<Soft>,
@@ -74,6 +76,7 @@ impl Scratch {
     fn new() -> Self {
         Self {
             derotated: [Complex::new(0.0, 0.0); LTF_SEARCH + 2 * FFT],
+            corr_buf: [Complex::new(0.0, 0.0); CORR_FFT],
             scores: [0.0; LTF_SEARCH + FFT],
             received: [0.0; MAX_CODED_BITS],
             coded: Vec::with_capacity(MAX_CODED_STREAM),
@@ -95,7 +98,8 @@ pub struct Ofdm {
     ready_at: usize,
     state: State,
     fft: FftPair,
-    reference: [Complex<f32>; FFT],
+    corr_fft: FftPair,
+    ref_fft_conj: [Complex<f32>; CORR_FFT],
     polarity: [f32; POLARITY_LEN],
     viterbi: ViterbiK7,
     scratch: Scratch,
@@ -106,10 +110,9 @@ struct Lock {
     origin: usize,
     cfo: f32,
     signal: usize,
-    channel: [Complex<f32>; FFT],
     channel_inv: [Complex<f32>; FFT],
     channel_power: [f32; FFT],
-    gain: f32,
+    channel_weight: [f32; FFT],
 }
 
 impl Default for Ofdm {
@@ -127,6 +130,14 @@ impl Ofdm {
             reference[bin(carrier)] = Complex::new(long_training(carrier), 0.0);
         }
         fft.inverse(&mut reference);
+        let mut corr_fft = FftPair::new(CORR_FFT);
+        let mut ref_fft_conj = [Complex::new(0.0, 0.0); CORR_FFT];
+        ref_fft_conj[..FFT].copy_from_slice(&reference);
+        corr_fft.forward(&mut ref_fft_conj);
+        let inv_n = (CORR_FFT as f32).recip();
+        for z in &mut ref_fft_conj {
+            *z = z.conj() * inv_n;
+        }
         Self {
             history: Vec::with_capacity(MAX_HISTORY),
             plateau: Plateau::default(),
@@ -136,7 +147,8 @@ impl Ofdm {
             ready_at: 0,
             state: State::Search,
             fft,
-            reference,
+            corr_fft,
+            ref_fft_conj,
             polarity: polarity(),
             viterbi: ViterbiK7::with_capacity(
                 ConvCode::new(&CONV_POLYS),
@@ -249,23 +261,24 @@ impl Ofdm {
             &self.history[origin + SHORT..origin + SHORT + WINDOW],
         );
         let coarse_cfo = -coarse.arg() as f32 / (TAU * SHORT as f32);
-        let step = Complex::from_polar(1.0f32, -TAU * coarse_cfo);
-        let mut rot = Complex::new(1.0f32, 0.0);
-        for (dst, &sample) in self
+        derotate_slice(
+            &self.history[origin..origin + LTF_SEARCH + 2 * FFT],
+            0.0,
+            -TAU * coarse_cfo,
+            &mut self.scratch.derotated,
+        );
+        self.scratch.corr_buf[..LTF_SEARCH + 2 * FFT].copy_from_slice(&self.scratch.derotated);
+        self.scratch.corr_buf[LTF_SEARCH + 2 * FFT..].fill(Complex::new(0.0, 0.0));
+        self.corr_fft.forward(&mut self.scratch.corr_buf);
+        mul_complex_in_place(&mut self.scratch.corr_buf, &self.ref_fft_conj);
+        self.corr_fft.inverse(&mut self.scratch.corr_buf);
+        for (dst, &c) in self
             .scratch
-            .derotated
+            .scores
             .iter_mut()
-            .zip(&self.history[origin..origin + LTF_SEARCH + 2 * FFT])
+            .zip(&self.scratch.corr_buf[..LTF_SEARCH + FFT])
         {
-            *dst = sample * rot;
-            rot *= step;
-        }
-        for offset in 0..LTF_SEARCH + FFT {
-            self.scratch.scores[offset] = cross_sum(
-                &self.scratch.derotated[offset..offset + FFT],
-                &self.reference,
-            )
-            .norm() as f32;
+            *dst = c.norm_sqr().sqrt();
         }
         let scores = &self.scratch.scores;
         let earliest = BACKOFF.saturating_sub(origin);
@@ -298,25 +311,28 @@ impl Ofdm {
             .map(|carrier| channel_power[bin(carrier)])
             .sum::<f32>()
             / OCCUPIED as f32;
-        (gain > 0.0).then_some(Lock {
+        if gain <= 0.0 || !gain.is_finite() {
+            return None;
+        }
+        let inv_gain = gain.recip();
+        let channel_weight = std::array::from_fn(|k| channel_power[k] * inv_gain);
+        Some(Lock {
             origin,
             cfo,
             signal: ltf + LONG_TRAINING_REPEATS * FFT,
-            channel,
             channel_inv,
             channel_power,
-            gain,
+            channel_weight,
         })
     }
 
     fn spectrum(&mut self, origin: usize, cfo: f32, at: usize) -> [Complex<f32>; FFT] {
         let mut buffer = [Complex::new(0.0f32, 0.0); FFT];
-        let phase0 = -TAU * cfo * (at as f32 - origin as f32);
-        let mut rot = Complex::from_polar(1.0f32, phase0);
-        let step = Complex::from_polar(1.0f32, -TAU * cfo);
-        for (dst, &sample) in buffer.iter_mut().zip(&self.history[at..at + FFT]) {
-            *dst = sample * rot;
-            rot *= step;
+        if cfo == 0.0 {
+            buffer.copy_from_slice(&self.history[at..at + FFT]);
+        } else {
+            let phase0 = -TAU * cfo * (at as f32 - origin as f32);
+            derotate_slice(&self.history[at..at + FFT], phase0, -TAU * cfo, &mut buffer);
         }
         self.fft.forward(&mut buffer);
         buffer
@@ -325,9 +341,7 @@ impl Ofdm {
     fn equalized(&mut self, lock: &Lock, index: usize) -> [Complex<f32>; FFT] {
         let at = lock.signal + index * SYMBOL + CP - BACKOFF;
         let mut points = self.spectrum(lock.origin, lock.cfo, at);
-        for (point, &h_inv) in points.iter_mut().zip(&lock.channel_inv) {
-            *point *= h_inv;
-        }
+        mul_complex_in_place(&mut points, &lock.channel_inv);
         let sign = self.polarity[index % self.polarity.len()];
         let pilot = |carrier: i32, value: f32| {
             points[bin(carrier)] * (value * sign) * lock.channel_power[bin(carrier)]
@@ -353,8 +367,7 @@ impl Ofdm {
         let coded = rate.coded_bits();
         demap::demap(
             &points,
-            &lock.channel,
-            lock.gain,
+            &lock.channel_weight,
             rate.modulation,
             &mut self.scratch.received[..coded],
         );
@@ -476,6 +489,95 @@ impl Ofdm {
         if let State::Pending(start) = &mut self.state {
             *start = start.saturating_sub(drop);
         }
+    }
+}
+
+fn derotate_slice(src: &[Complex<f32>], phase0: f32, step_rad: f32, dst: &mut [Complex<f32>]) {
+    debug_assert_eq!(src.len(), dst.len());
+    if step_rad == 0.0 && phase0 == 0.0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let step = Complex::from_polar(1.0f32, step_rad);
+    let p0 = Complex::from_polar(1.0f32, phase0);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vld2q_f32, vmulq_f32,
+            vst2q_f32,
+        };
+        let n = src.len() & !3;
+        if n > 0 {
+            let p1 = p0 * step;
+            let p2 = p1 * step;
+            let p3 = p2 * step;
+            let step2 = step * step;
+            let step4 = step2 * step2;
+            let init_r = [p0.re, p1.re, p2.re, p3.re];
+            let init_i = [p0.im, p1.im, p2.im, p3.im];
+            let mut i = 0;
+            unsafe {
+                let mut vr = vld1q_f32(init_r.as_ptr());
+                let mut vi = vld1q_f32(init_i.as_ptr());
+                let vc4 = vdupq_n_f32(step4.re);
+                let vs4 = vdupq_n_f32(step4.im);
+                let sp = src.as_ptr().cast::<f32>();
+                let dp = dst.as_mut_ptr().cast::<f32>();
+                while i < n {
+                    let xy = vld2q_f32(sp.add(2 * i));
+                    let yr = vfmsq_f32(vmulq_f32(xy.0, vr), xy.1, vi);
+                    let yi = vfmaq_f32(vmulq_f32(xy.0, vi), xy.1, vr);
+                    vst2q_f32(dp.add(2 * i), float32x4x2_t(yr, yi));
+                    let nr = vfmsq_f32(vmulq_f32(vr, vc4), vi, vs4);
+                    let ni = vfmaq_f32(vmulq_f32(vr, vs4), vi, vc4);
+                    vr = nr;
+                    vi = ni;
+                    i += 4;
+                }
+            }
+        }
+        n
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    let mut rot = if done == 0 {
+        p0
+    } else {
+        Complex::from_polar(1.0f32, phase0 + step_rad * done as f32)
+    };
+    for (out, &sample) in dst[done..].iter_mut().zip(&src[done..]) {
+        *out = sample * rot;
+        rot *= step;
+    }
+}
+
+fn mul_complex_in_place(dst: &mut [Complex<f32>], rhs: &[Complex<f32>]) {
+    debug_assert_eq!(dst.len(), rhs.len());
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vfmaq_f32, vfmsq_f32, vld2q_f32, vmulq_f32, vst2q_f32,
+        };
+        let n = dst.len() & !3;
+        let dp = dst.as_mut_ptr().cast::<f32>();
+        let rp = rhs.as_ptr().cast::<f32>();
+        let mut i = 0;
+        unsafe {
+            while i < n {
+                let a = vld2q_f32(dp.add(2 * i));
+                let b = vld2q_f32(rp.add(2 * i));
+                let yr = vfmsq_f32(vmulq_f32(a.0, b.0), a.1, b.1);
+                let yi = vfmaq_f32(vmulq_f32(a.0, b.1), a.1, b.0);
+                vst2q_f32(dp.add(2 * i), float32x4x2_t(yr, yi));
+                i += 4;
+            }
+        }
+        n
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for (a, &b) in dst[done..].iter_mut().zip(&rhs[done..]) {
+        *a *= b;
     }
 }
 

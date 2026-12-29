@@ -53,7 +53,7 @@ pub use demod::tone::{
     DTMF_COLUMN_HZ, DTMF_ROW_HZ, DtmfDetector, DtmfKey, DtmfPress, DtmfTiming, Envelope, Goertzel,
     KeyingSlicer, KeyingTiming, ToneCorrelator,
 };
-pub use filter::decim::{Decimator, RealDecimator};
+pub use filter::decim::{Decimator, DualMixDecimator, MixDecimator, RealDecimator};
 pub use filter::fast_fir::FastFir;
 pub use filter::fir::{
     RemezError, design_bandpass, design_cosine_biphase, design_cosine_shaping, design_equiripple,

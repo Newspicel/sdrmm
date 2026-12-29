@@ -44,6 +44,15 @@ impl<T: FftNum> Transform<T> {
     pub fn process(&mut self, buf: &mut [Complex<T>]) {
         self.plan.process_with_scratch(buf, &mut self.scratch);
     }
+
+    #[must_use]
+    pub fn scratch_len(&self) -> usize {
+        self.scratch.len()
+    }
+
+    pub fn process_with_scratch(&self, buf: &mut [Complex<T>], scratch: &mut [Complex<T>]) {
+        self.plan.process_with_scratch(buf, scratch);
+    }
 }
 
 /// A plan some transform may still hold.

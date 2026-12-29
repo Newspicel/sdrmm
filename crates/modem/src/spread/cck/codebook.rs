@@ -124,10 +124,23 @@ impl Codebook {
     #[must_use]
     pub fn decide(&self, bank: &[Complex<f32>], symbol: usize) -> u32 {
         let mut best = (0u32, f32::NEG_INFINITY);
-        for label in 0..self.mode.alphabet() {
-            let metric = self.metric(bank, label, symbol);
-            if metric > best.1 {
-                best = (label, metric);
+        let odd_offset = 2 * (symbol as u32 & 1);
+        for (word, &r) in bank.iter().take(self.words.len()).enumerate() {
+            let bound = r.re.abs().max(r.im.abs());
+            if bound <= best.1 {
+                continue;
+            }
+            let base = (word as u32) << 2;
+            for q in 0..4u32 {
+                let metric = match (q + odd_offset) & 3 {
+                    0 => r.re,
+                    1 => r.im,
+                    2 => -r.re,
+                    _ => -r.im,
+                };
+                if metric > best.1 {
+                    best = (base | q, metric);
+                }
             }
         }
         best.0

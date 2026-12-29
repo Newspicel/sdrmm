@@ -1,7 +1,10 @@
 use std::f64::consts::TAU;
 
 use num_complex::Complex;
-use sdrmm_dsp::math::complex::{cross_sum, narrow};
+use sdrmm_dsp::math::{
+    complex::{cross_sum, narrow},
+    fft::Transform,
+};
 
 use super::{modulator::long_training_time, params::OfdmParams};
 use crate::framesync::{RepetitionDetector, conj_product, rotor};
@@ -17,7 +20,7 @@ pub struct Acquisition {
     pub metric: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PreambleSync {
     fft: usize,
     period: usize,
@@ -26,26 +29,59 @@ pub struct PreambleSync {
     long_guard: usize,
     long_repeats: usize,
     ltf: Vec<Complex<f32>>,
+    corr_len: usize,
+    corr_fwd: Transform,
+    corr_inv: Transform,
+    ltf_fft_conj: Vec<Complex<f32>>,
+}
+
+impl std::fmt::Debug for PreambleSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreambleSync")
+            .field("fft", &self.fft)
+            .field("period", &self.period)
+            .field("window", &self.window)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PreambleSync {
     #[must_use]
     pub fn new(params: &OfdmParams) -> Self {
         let preamble = params.preamble();
-        let period = preamble.short_period(params.fft());
+        let fft = params.fft();
+        let period = preamble.short_period(fft);
         debug_assert!(
             preamble.short_repeats >= MIN_SHORT_REPEATS,
             "a repetition metric needs at least three short-training periods, got {}",
             preamble.short_repeats
         );
+        let short_samples = preamble.short_samples(fft);
+        let long_guard = preamble.long_guard;
+        let ltf = long_training_time(params);
+        let span = short_samples + long_guard + period;
+        let corr_len = (span + 2 * fft).next_power_of_two();
+        let mut corr_fwd = Transform::forward(corr_len);
+        let corr_inv = Transform::inverse(corr_len);
+        let mut ltf_fft_conj = vec![Complex::new(0.0, 0.0); corr_len];
+        ltf_fft_conj[..fft].copy_from_slice(&ltf);
+        corr_fwd.process(&mut ltf_fft_conj);
+        let inv_n = (corr_len as f32).recip();
+        for z in &mut ltf_fft_conj {
+            *z = z.conj() * inv_n;
+        }
         Self {
-            fft: params.fft(),
+            fft,
             period,
             window: (preamble.short_repeats - (MIN_SHORT_REPEATS - 1)) * period,
-            short_samples: preamble.short_samples(params.fft()),
-            long_guard: preamble.long_guard,
+            short_samples,
+            long_guard,
             long_repeats: preamble.long_repeats,
-            ltf: long_training_time(params),
+            ltf,
+            corr_len,
+            corr_fwd,
+            corr_inv,
+            ltf_fft_conj,
         }
     }
 
@@ -64,13 +100,15 @@ impl PreambleSync {
     #[must_use]
     pub fn acquire(&self, x: &[Complex<f32>], search: usize) -> Option<Acquisition> {
         let mut derotated = Vec::new();
+        let mut fft_scratch = Vec::new();
         let mut scores = Vec::new();
-        self.acquire_into(x, search, &mut derotated, &mut scores)
+        self.acquire_into(x, search, &mut derotated, &mut fft_scratch, &mut scores)
     }
 
-    pub(super) fn scratch_sizes(&self) -> (usize, usize) {
+    pub(super) fn scratch_sizes(&self) -> (usize, usize, usize) {
         let span = self.short_samples + self.long_guard + self.period;
-        (span + 2 * self.fft, span + 1 + self.fft)
+        let fft_scratch = self.corr_fwd.scratch_len().max(self.corr_inv.scratch_len());
+        (self.corr_len, fft_scratch, span + 1 + self.fft)
     }
 
     #[must_use]
@@ -79,10 +117,11 @@ impl PreambleSync {
         x: &[Complex<f32>],
         search: usize,
         derotated: &mut Vec<Complex<f32>>,
+        fft_scratch: &mut Vec<Complex<f32>>,
         scores: &mut Vec<f64>,
     ) -> Option<Acquisition> {
         let (plateau, coarse, metric) = self.detect(x, search)?;
-        let long_start = self.locate_long(x, plateau, coarse, derotated, scores)?;
+        let long_start = self.locate_long(x, plateau, coarse, derotated, fft_scratch, scores)?;
         let cfo = self.fine_cfo(x, long_start, coarse);
         Some(Acquisition {
             long_start,
@@ -98,6 +137,7 @@ impl PreambleSync {
         from: usize,
         cfo: f64,
         derotated: &mut Vec<Complex<f32>>,
+        fft_scratch: &mut Vec<Complex<f32>>,
         scores: &mut Vec<f64>,
     ) -> Option<usize> {
         let span = self.short_samples + self.long_guard + self.period;
@@ -105,23 +145,50 @@ impl PreambleSync {
         let search_count = last.checked_sub(from)? + 1;
         let total = search_count + 2 * self.fft - 1;
         let slice = &x[from..from + total];
-        derotated.clear();
-        let signal = if cfo == 0.0 {
-            slice
-        } else {
-            derotated.reserve(total);
-            let (mut rot, step) = rotor(cfo, from);
-            for &s in slice {
-                derotated.push(s * narrow(rot));
-                rot *= step;
-            }
-            derotated.as_slice()
-        };
         let score_count = search_count + self.fft;
         scores.clear();
         scores.reserve(score_count);
-        for offset in 0..score_count {
-            scores.push(cross_sum(&signal[offset..offset + self.fft], &self.ltf).norm());
+        if total <= self.corr_len && score_count >= 16 && self.fft >= 32 {
+            derotated.clear();
+            derotated.reserve(self.corr_len);
+            if cfo == 0.0 {
+                derotated.extend_from_slice(slice);
+            } else {
+                let (mut rot, step) = rotor(cfo, from);
+                for &s in slice {
+                    derotated.push(s * narrow(rot));
+                    rot *= step;
+                }
+            }
+            derotated.resize(self.corr_len, Complex::new(0.0, 0.0));
+            let need = self.corr_fwd.scratch_len().max(self.corr_inv.scratch_len());
+            if fft_scratch.len() < need {
+                fft_scratch.resize(need, Complex::new(0.0, 0.0));
+            }
+            self.corr_fwd.process_with_scratch(derotated, fft_scratch);
+            for (a, &b) in derotated.iter_mut().zip(&self.ltf_fft_conj) {
+                *a *= b;
+            }
+            self.corr_inv.process_with_scratch(derotated, fft_scratch);
+            for c in &derotated[..score_count] {
+                scores.push(f64::from(c.norm_sqr().sqrt()));
+            }
+        } else {
+            derotated.clear();
+            let signal = if cfo == 0.0 {
+                slice
+            } else {
+                derotated.reserve(total);
+                let (mut rot, step) = rotor(cfo, from);
+                for &s in slice {
+                    derotated.push(s * narrow(rot));
+                    rot *= step;
+                }
+                derotated.as_slice()
+            };
+            for offset in 0..score_count {
+                scores.push(cross_sum(&signal[offset..offset + self.fft], &self.ltf).norm());
+            }
         }
         let mut best = (0usize, f64::NEG_INFINITY);
         for i in 0..search_count {

@@ -37,8 +37,8 @@ pub struct OfdmDemod {
     pilot_offsets: Vec<i32>,
     pilot_errors: Vec<Complex<f32>>,
     pilot_weights: Vec<f32>,
-    points: Vec<Complex<f32>>,
     sync_derotated: Vec<Complex<f32>>,
+    sync_fft_scratch: Vec<Complex<f32>>,
     sync_scores: Vec<f64>,
 }
 
@@ -49,9 +49,8 @@ impl OfdmDemod {
         let occupied = params.map().occupied().len();
         let pilots = params.map().pilots().len();
         let pilot_offsets = params.map().pilots().iter().map(|c| c.offset).collect();
-        let data = params.data_subcarriers();
         let sync = PreambleSync::new(&params);
-        let (derot_cap, score_cap) = sync.scratch_sizes();
+        let (derot_cap, fft_scratch_cap, score_cap) = sync.scratch_sizes();
         Self {
             fft: Transform::forward(fft_size),
             grid: vec![Complex::new(0.0, 0.0); fft_size],
@@ -74,8 +73,8 @@ impl OfdmDemod {
             pilot_offsets,
             pilot_errors: vec![Complex::new(0.0, 0.0); pilots],
             pilot_weights: vec![0.0; pilots],
-            points: vec![Complex::new(0.0, 0.0); data],
             sync_derotated: Vec::with_capacity(derot_cap),
+            sync_fft_scratch: vec![Complex::new(0.0, 0.0); fft_scratch_cap],
             sync_scores: Vec::with_capacity(score_cap),
             params,
         }
@@ -127,9 +126,13 @@ impl OfdmDemod {
     }
 
     pub fn acquire(&mut self, x: &[Complex<f32>], search: usize) -> Option<Acquisition> {
-        let acquisition =
-            self.sync
-                .acquire_into(x, search, &mut self.sync_derotated, &mut self.sync_scores)?;
+        let acquisition = self.sync.acquire_into(
+            x,
+            search,
+            &mut self.sync_derotated,
+            &mut self.sync_fft_scratch,
+            &mut self.sync_scores,
+        )?;
         self.cfo = acquisition.cfo;
         self.data_start = acquisition.data_start;
         self.tracker.reset();
@@ -162,8 +165,7 @@ impl OfdmDemod {
             self.params.data_subcarriers(),
             "one point per data subcarrier"
         );
-        self.read_symbol(x, symbol);
-        out.copy_from_slice(&self.points);
+        self.read_symbol_into(x, symbol, out);
     }
 
     /// Demodulates up to `symbols` data symbols and returns how many were read: the first whose
@@ -175,10 +177,33 @@ impl OfdmDemod {
         out: &mut Vec<Complex<f32>>,
     ) -> usize {
         let readable = self.readable_symbols(x, symbols);
-        out.reserve(readable * self.params.data_subcarriers());
+        let width = self.params.data_subcarriers();
+        let total = readable * width;
+        out.reserve(total);
+        let base = out.len();
         for symbol in 0..readable {
-            self.read_symbol(x, symbol);
-            out.extend_from_slice(&self.points);
+            let fit = self.open_symbol(x, symbol);
+            let data = self.params.map().data();
+            let spare = &mut out.spare_capacity_mut()[symbol * width..(symbol + 1) * width];
+            if fit.common_rad == 0.0 && fit.slope_rad_per_bin == 0.0 {
+                for (slot, c) in spare.iter_mut().zip(data) {
+                    slot.write(self.channel.equalize(c.bin, self.grid[c.bin]));
+                }
+            } else {
+                let mut offset = data[0].offset;
+                let (rot64, step64) = phase_line(fit.common_rad, fit.slope_rad_per_bin, offset);
+                let (mut rot, step) = (narrow(rot64), narrow(step64));
+                for (slot, c) in spare.iter_mut().zip(data) {
+                    while offset < c.offset {
+                        rot *= step;
+                        offset += 1;
+                    }
+                    slot.write(self.channel.equalize(c.bin, self.grid[c.bin]) * rot);
+                }
+            }
+        }
+        unsafe {
+            out.set_len(base + total);
         }
         readable
     }
@@ -236,25 +261,24 @@ impl OfdmDemod {
         }
     }
 
-    fn read_symbol(&mut self, x: &[Complex<f32>], symbol: usize) {
+    fn read_symbol_into(&mut self, x: &[Complex<f32>], symbol: usize, out: &mut [Complex<f32>]) {
         let fit = self.open_symbol(x, symbol);
         let data = self.params.map().data();
         if fit.common_rad == 0.0 && fit.slope_rad_per_bin == 0.0 {
-            for (index, c) in data.iter().enumerate() {
-                self.points[index] = self.channel.equalize(c.bin, self.grid[c.bin]);
+            for (slot, c) in out.iter_mut().zip(data) {
+                *slot = self.channel.equalize(c.bin, self.grid[c.bin]);
             }
             return;
         }
         let mut offset = data[0].offset;
         let (rot64, step64) = phase_line(fit.common_rad, fit.slope_rad_per_bin, offset);
         let (mut rot, step) = (narrow(rot64), narrow(step64));
-        for (index, c) in data.iter().enumerate() {
+        for (slot, c) in out.iter_mut().zip(data) {
             while offset < c.offset {
                 rot *= step;
                 offset += 1;
             }
-            let z = self.channel.equalize(c.bin, self.grid[c.bin]);
-            self.points[index] = z * rot;
+            *slot = self.channel.equalize(c.bin, self.grid[c.bin]) * rot;
         }
     }
 

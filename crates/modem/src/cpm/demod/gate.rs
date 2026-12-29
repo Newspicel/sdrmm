@@ -85,24 +85,43 @@ impl Gate {
         }
     }
 
-    /// `wild` says whether the discriminator swung past the signal's deviation on this sample,
-    /// when the front has a discriminator to ask.
-    #[inline]
+    #[cfg(test)]
     pub(super) fn step(&mut self, power: f32, wild: Option<bool>) -> (bool, bool) {
         if self.always_keyed {
             self.keyed = (self.keyed + 1).min(self.support);
             return (true, self.keyed == self.support);
         }
+        match wild {
+            Some(w) => self.step_with::<true>(power, w),
+            None => self.step_with::<false>(power, false),
+        }
+    }
+
+    /// `wild` says whether the discriminator swung past the signal's deviation on this sample,
+    /// when the front has a discriminator to ask.
+    #[inline(always)]
+    pub(super) fn step_with<const HAS_WILD: bool>(
+        &mut self,
+        power: f32,
+        wild: bool,
+    ) -> (bool, bool) {
         self.envelope += self.envelope_alpha * (power - self.envelope);
         self.mean += self.floor_alpha * (power - self.mean);
         self.mean_square += self.floor_alpha * (power * power - self.mean_square);
-        self.settling = self.settling.saturating_sub(1);
-        let spread = self.mean_square - self.mean * self.mean;
-        let steady = spread < STEADY_SPREAD * self.mean * self.mean;
+        if self.settling > 0 {
+            self.settling -= 1;
+        }
+        let mean_sq = self.mean * self.mean;
+        let spread = self.mean_square - mean_sq;
+        let steady = spread < STEADY_SPREAD * mean_sq;
         let carrier = self.settling == 0 && (steady || self.envelope > self.floor * CARRIER_RISE);
         self.quiet = if carrier { 0 } else { self.quiet + 1 };
         let keyed = carrier || (self.keyed > 0 && self.quiet <= self.hangover);
-        let noisy = wild.is_some_and(|wild| self.hears_noise(wild, keyed));
+        let noisy = if HAS_WILD {
+            self.hears_noise(wild, keyed)
+        } else {
+            false
+        };
         if steady {
             self.steady_level = self.mean;
         }

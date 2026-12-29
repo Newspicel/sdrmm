@@ -6,7 +6,7 @@ pub(super) type Phases = u8;
 
 const _: () = assert!(PHASE_TABLES <= Phases::BITS as usize);
 
-const TILE: usize = 256;
+const TILE: usize = 512;
 const SCREENED_GAPS: [usize; 4] = [4, 5, 12, 14];
 
 struct Stream {
@@ -291,6 +291,129 @@ fn fill_3_sse2(values: &mut [f32], samples: &[f32], w0: f32, w1: f32, w2: f32) -
     done
 }
 
+#[cfg(target_arch = "aarch64")]
+fn fill_2_x4(values: &mut [&mut [f32]; 4], samples: &[f32], weights: [[f32; 2]; 4]) {
+    use std::arch::aarch64::{vdupq_n_f32, vextq_f32, vfmaq_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+    let len = values[0]
+        .len()
+        .min(values[1].len())
+        .min(values[2].len())
+        .min(values[3].len());
+    let n = wide_len(len, samples.len());
+    let mut done = 0;
+    unsafe {
+        let sp = samples.as_ptr();
+        let d = [
+            values[0].as_mut_ptr(),
+            values[1].as_mut_ptr(),
+            values[2].as_mut_ptr(),
+            values[3].as_mut_ptr(),
+        ];
+        let w0 = weights.map(|w| vdupq_n_f32(w[0]));
+        let w1 = weights.map(|w| vdupq_n_f32(w[1]));
+        if n > 0 {
+            let mut cur = vld1q_f32(sp);
+            while done < n {
+                let mid = vld1q_f32(sp.add(done + 4));
+                let next = vld1q_f32(sp.add(done + 8));
+                let s0 = vextq_f32::<1>(cur, mid);
+                let s1 = vextq_f32::<1>(mid, next);
+                for k in 0..4 {
+                    vst1q_f32(d[k].add(done), vfmaq_f32(vmulq_f32(cur, w0[k]), s0, w1[k]));
+                    vst1q_f32(
+                        d[k].add(done + 4),
+                        vfmaq_f32(vmulq_f32(mid, w0[k]), s1, w1[k]),
+                    );
+                }
+                cur = next;
+                done += 8;
+            }
+        }
+        while done + 4 <= len {
+            let x0 = vld1q_f32(sp.add(done));
+            let x1 = vld1q_f32(sp.add(done + 1));
+            for k in 0..4 {
+                vst1q_f32(d[k].add(done), vfmaq_f32(vmulq_f32(x0, w0[k]), x1, w1[k]));
+            }
+            done += 4;
+        }
+    }
+    for k in 0..4 {
+        let [a, b] = weights[k];
+        for ((v, &x0), &x1) in values[k][done..len]
+            .iter_mut()
+            .zip(&samples[done..])
+            .zip(&samples[done + 1..])
+        {
+            *v = sdrmm_dsp::madd(b, x1, a * x0);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn fill_3_x4(values: &mut [&mut [f32]; 4], samples: &[f32], weights: [[f32; 3]; 4]) {
+    use std::arch::aarch64::{vdupq_n_f32, vextq_f32, vfmaq_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+    let len = values[0]
+        .len()
+        .min(values[1].len())
+        .min(values[2].len())
+        .min(values[3].len());
+    let n = wide_len(len, samples.len());
+    let mut done = 0;
+    unsafe {
+        let sp = samples.as_ptr();
+        let d = [
+            values[0].as_mut_ptr(),
+            values[1].as_mut_ptr(),
+            values[2].as_mut_ptr(),
+            values[3].as_mut_ptr(),
+        ];
+        let w0 = weights.map(|w| vdupq_n_f32(w[0]));
+        let w1 = weights.map(|w| vdupq_n_f32(w[1]));
+        let w2 = weights.map(|w| vdupq_n_f32(w[2]));
+        if n > 0 {
+            let mut cur = vld1q_f32(sp);
+            while done < n {
+                let mid = vld1q_f32(sp.add(done + 4));
+                let next = vld1q_f32(sp.add(done + 8));
+                let a1 = vextq_f32::<1>(cur, mid);
+                let a2 = vextq_f32::<2>(cur, mid);
+                let b1 = vextq_f32::<1>(mid, next);
+                let b2 = vextq_f32::<2>(mid, next);
+                for k in 0..4 {
+                    let r0 = vfmaq_f32(vfmaq_f32(vmulq_f32(cur, w0[k]), a1, w1[k]), a2, w2[k]);
+                    let r1 = vfmaq_f32(vfmaq_f32(vmulq_f32(mid, w0[k]), b1, w1[k]), b2, w2[k]);
+                    vst1q_f32(d[k].add(done), r0);
+                    vst1q_f32(d[k].add(done + 4), r1);
+                }
+                cur = next;
+                done += 8;
+            }
+        }
+        while done + 4 <= len {
+            let a0 = vld1q_f32(sp.add(done));
+            let a1 = vld1q_f32(sp.add(done + 1));
+            let a2 = vld1q_f32(sp.add(done + 2));
+            for k in 0..4 {
+                let r = vfmaq_f32(vfmaq_f32(vmulq_f32(a0, w0[k]), a1, w1[k]), a2, w2[k]);
+                vst1q_f32(d[k].add(done), r);
+            }
+            done += 4;
+        }
+    }
+    for k in 0..4 {
+        let [a, b, c] = weights[k];
+        for (((v, &x0), &x1), &x2) in values[k][done..len]
+            .iter_mut()
+            .zip(&samples[done..])
+            .zip(&samples[done + 1..])
+            .zip(&samples[done + 2..])
+        {
+            *v = sdrmm_dsp::madd(c, x2, sdrmm_dsp::madd(b, x1, a * x0));
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ChipRef {
     stream: usize,
@@ -303,33 +426,38 @@ struct PhaseChips {
 }
 
 impl PhaseChips {
-    /// On aarch64 all four gaps are checked 16 positions at a time: testing two gaps first and
-    /// branching on them cost ADS-B a quarter of its speed on Apple silicon.
-    fn mark(&self, streams: &[Stream], phase: usize, hits: &mut [Phases]) -> bool {
+    /// On aarch64 all four gaps are checked 16 positions at a time and packed straight into the
+    /// tile mask with `vuzp1q`, avoiding per-chunk branches and cross-domain transfers.
+    fn mark(&self, streams: &[Stream], phase: usize, hits: &mut [Phases]) {
         let len = hits.len();
         let (Some(p), Some(g)) = (
             slices(&self.pulses, streams, len),
             slices(&self.gaps, streams, len),
         ) else {
-            for hit in &mut *hits {
-                *hit |= 1 << phase;
+            if phase == 0 {
+                hits.fill(1 << phase);
+            } else {
+                for hit in &mut *hits {
+                    *hit |= 1 << phase;
+                }
             }
-            return !hits.is_empty();
+            return;
         };
         let bit = 1u8 << phase;
-        let mut any_hit = false;
         #[cfg(target_arch = "aarch64")]
         let mut i = {
             use std::arch::aarch64::{
-                vaddq_f32, vandq_u32, vcgtq_f32, vcltq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32,
-                vmaxvq_u32, vminq_f32, vmulq_f32, vorrq_u32, vst1q_u32,
+                vaddq_f32, vandq_u8, vandq_u32, vcgtq_f32, vcltq_f32, vdupq_n_f32, vdupq_n_u8,
+                vld1q_f32, vld1q_u8, vmaxq_f32, vminq_f32, vmulq_f32, vorrq_u8,
+                vreinterpretq_u8_u16, vreinterpretq_u16_u32, vst1q_u8, vuzp1q_u8, vuzp1q_u16,
             };
             let n16 = len & !15;
-            let mut i = 0;
             unsafe {
                 let scale = vdupq_n_f32(0.125);
+                let vbit = vdupq_n_u8(bit);
                 let (p0, p1, p2, p3) = (p[0].as_ptr(), p[1].as_ptr(), p[2].as_ptr(), p[3].as_ptr());
                 let (g0, g1, g2, g3) = (g[0].as_ptr(), g[1].as_ptr(), g[2].as_ptr(), g[3].as_ptr());
+                let hp = hits.as_mut_ptr();
                 let check = |at: usize| {
                     let vp0 = vld1q_f32(p0.add(at));
                     let vp1 = vld1q_f32(p1.add(at));
@@ -345,42 +473,57 @@ impl PhaseChips {
                     let loudest = vmaxq_f32(vmaxq_f32(vg0, vg1), vmaxq_f32(vg2, vg3));
                     vandq_u32(vcgtq_f32(weakest, threshold), vcltq_f32(loudest, threshold))
                 };
-                while i < n16 {
-                    let m0 = check(i);
-                    let m1 = check(i + 4);
-                    let m2 = check(i + 8);
-                    let m3 = check(i + 12);
-                    let any = vorrq_u32(vorrq_u32(m0, m1), vorrq_u32(m2, m3));
-                    if vmaxvq_u32(any) != 0 {
-                        any_hit = true;
-                        let mut lanes = [0u32; 16];
-                        vst1q_u32(lanes.as_mut_ptr(), m0);
-                        vst1q_u32(lanes.as_mut_ptr().add(4), m1);
-                        vst1q_u32(lanes.as_mut_ptr().add(8), m2);
-                        vst1q_u32(lanes.as_mut_ptr().add(12), m3);
-                        for (k, &lane) in lanes.iter().enumerate() {
-                            if lane != 0 {
-                                hits[i + k] |= bit;
-                            }
-                        }
+                let mut i = 0;
+                if phase == 0 {
+                    while i < n16 {
+                        let m0 = check(i);
+                        let m1 = check(i + 4);
+                        let m2 = check(i + 8);
+                        let m3 = check(i + 12);
+                        let lo = vuzp1q_u16(vreinterpretq_u16_u32(m0), vreinterpretq_u16_u32(m1));
+                        let hi = vuzp1q_u16(vreinterpretq_u16_u32(m2), vreinterpretq_u16_u32(m3));
+                        let mask = vuzp1q_u8(vreinterpretq_u8_u16(lo), vreinterpretq_u8_u16(hi));
+                        vst1q_u8(hp.add(i), vandq_u8(mask, vbit));
+                        i += 16;
                     }
-                    i += 16;
+                } else {
+                    while i < n16 {
+                        let m0 = check(i);
+                        let m1 = check(i + 4);
+                        let m2 = check(i + 8);
+                        let m3 = check(i + 12);
+                        let lo = vuzp1q_u16(vreinterpretq_u16_u32(m0), vreinterpretq_u16_u32(m1));
+                        let hi = vuzp1q_u16(vreinterpretq_u16_u32(m2), vreinterpretq_u16_u32(m3));
+                        let mask = vuzp1q_u8(vreinterpretq_u8_u16(lo), vreinterpretq_u8_u16(hi));
+                        let prev = vld1q_u8(hp.add(i));
+                        vst1q_u8(hp.add(i), vorrq_u8(prev, vandq_u8(mask, vbit)));
+                        i += 16;
+                    }
                 }
             }
-            i
+            if phase == 0 && n16 < len {
+                hits[n16..len].fill(0);
+            }
+            n16
         };
         #[cfg(target_arch = "x86_64")]
-        let mut i = if std::arch::is_x86_feature_detected!("avx2") {
-            let (done, found) = unsafe { mark_avx2(p, g, bit, hits) };
-            any_hit |= found;
-            done
-        } else {
-            let (done, found) = mark_sse2(p, g, bit, hits);
-            any_hit |= found;
-            done
+        let mut i = {
+            if phase == 0 {
+                hits.fill(0);
+            }
+            if std::arch::is_x86_feature_detected!("avx2") {
+                unsafe { mark_avx2(p, g, bit, hits) }.0
+            } else {
+                mark_sse2(p, g, bit, hits).0
+            }
         };
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        let mut i = 0;
+        let mut i = {
+            if phase == 0 {
+                hits.fill(0);
+            }
+            0
+        };
         while i < len {
             let weakest = p[0][i].min(p[1][i]).min(p[2][i]).min(p[3][i]);
             let threshold = (p[0][i] + p[1][i] + p[2][i] + p[3][i]) * 0.125;
@@ -388,12 +531,10 @@ impl PhaseChips {
                 let loudest_gap = g[0][i].max(g[1][i]).max(g[2][i]).max(g[3][i]);
                 if loudest_gap < threshold {
                     hits[i] |= bit;
-                    any_hit = true;
                 }
             }
             i += 1;
         }
-        any_hit
     }
 }
 
@@ -516,6 +657,12 @@ fn slices<'a, const N: usize>(
 
 pub(super) struct PreambleScreen {
     streams: Vec<Stream>,
+    #[cfg(target_arch = "aarch64")]
+    fill2_groups: Vec<([usize; 4], [[f32; 2]; 4], usize)>,
+    #[cfg(target_arch = "aarch64")]
+    fill3_groups: Vec<([usize; 4], [[f32; 3]; 4], usize)>,
+    #[cfg(target_arch = "aarch64")]
+    fill_singles: Vec<usize>,
     phases: Vec<PhaseChips>,
     hits: Vec<(usize, Phases)>,
 }
@@ -533,11 +680,59 @@ impl PreambleScreen {
                 }
             })
             .collect();
+        #[cfg(target_arch = "aarch64")]
+        let (fill2_groups, fill3_groups, fill_singles) = {
+            let mut two: Vec<usize> = Vec::new();
+            let mut three: Vec<usize> = Vec::new();
+            let mut singles: Vec<usize> = Vec::new();
+            for (index, stream) in streams.iter().enumerate() {
+                match stream.weights.len() {
+                    2 => two.push(index),
+                    3 => three.push(index),
+                    _ => singles.push(index),
+                }
+            }
+            let mut fill2 = Vec::new();
+            let (two_chunks, two_tail) = two.as_chunks::<4>();
+            for &g in two_chunks {
+                let reach = g.iter().map(|&i| streams[i].reach).max().unwrap_or(0);
+                for &i in &g {
+                    streams[i].reach = reach;
+                }
+                let w = g.map(|i| [streams[i].weights[0], streams[i].weights[1]]);
+                fill2.push((g, w, reach));
+            }
+            singles.extend_from_slice(two_tail);
+            let mut fill3 = Vec::new();
+            let (three_chunks, three_tail) = three.as_chunks::<4>();
+            for &g in three_chunks {
+                let reach = g.iter().map(|&i| streams[i].reach).max().unwrap_or(0);
+                for &i in &g {
+                    streams[i].reach = reach;
+                }
+                let w = g.map(|i| {
+                    [
+                        streams[i].weights[0],
+                        streams[i].weights[1],
+                        streams[i].weights[2],
+                    ]
+                });
+                fill3.push((g, w, reach));
+            }
+            singles.extend_from_slice(three_tail);
+            (fill2, fill3, singles)
+        };
         for stream in &mut streams {
             stream.values = vec![0.0; TILE + stream.reach];
         }
         Self {
             streams,
+            #[cfg(target_arch = "aarch64")]
+            fill2_groups,
+            #[cfg(target_arch = "aarch64")]
+            fill3_groups,
+            #[cfg(target_arch = "aarch64")]
+            fill_singles,
             phases,
             hits: Vec::new(),
         }
@@ -548,17 +743,70 @@ impl PreambleScreen {
         self.hits.reserve(positions);
     }
 
+    fn fill_tile(&mut self, mag: &[f32], from: usize, len: usize) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        {
+            for &(group, weights, reach) in &self.fill2_groups {
+                let n = len + reach;
+                let Some(samples) = mag.get(from..from + n + 1) else {
+                    return false;
+                };
+                if let Ok([s0, s1, s2, s3]) = self.streams.get_disjoint_mut(group) {
+                    let (Some(v0), Some(v1), Some(v2), Some(v3)) = (
+                        s0.values.get_mut(..n),
+                        s1.values.get_mut(..n),
+                        s2.values.get_mut(..n),
+                        s3.values.get_mut(..n),
+                    ) else {
+                        return false;
+                    };
+                    fill_2_x4(&mut [v0, v1, v2, v3], samples, weights);
+                } else {
+                    return false;
+                }
+            }
+            for &(group, weights, reach) in &self.fill3_groups {
+                let n = len + reach;
+                let Some(samples) = mag.get(from..from + n + 2) else {
+                    return false;
+                };
+                if let Ok([s0, s1, s2, s3]) = self.streams.get_disjoint_mut(group) {
+                    let (Some(v0), Some(v1), Some(v2), Some(v3)) = (
+                        s0.values.get_mut(..n),
+                        s1.values.get_mut(..n),
+                        s2.values.get_mut(..n),
+                        s3.values.get_mut(..n),
+                    ) else {
+                        return false;
+                    };
+                    fill_3_x4(&mut [v0, v1, v2, v3], samples, weights);
+                } else {
+                    return false;
+                }
+            }
+            for &index in &self.fill_singles {
+                if self.streams[index].fill(mag, from, len).is_none() {
+                    return false;
+                }
+            }
+            true
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            !self
+                .streams
+                .iter_mut()
+                .any(|stream| stream.fill(mag, from, len).is_none())
+        }
+    }
+
     pub(super) fn scan(&mut self, mag: &[f32], positions: usize) {
         self.hits.clear();
         let mut tile_hits = [0 as Phases; TILE];
         let mut from = 0;
         while from < positions {
             let len = (positions - from).min(TILE);
-            if self
-                .streams
-                .iter_mut()
-                .any(|stream| stream.fill(mag, from, len).is_none())
-            {
+            if !self.fill_tile(mag, from, len) {
                 for offset in 0..len {
                     self.hits.push((from + offset, Phases::MAX));
                 }
@@ -566,22 +814,41 @@ impl PreambleScreen {
                 continue;
             }
             let buf = &mut tile_hits[..len];
-            buf.fill(0);
-            let mut any = false;
             for (phase, chips) in self.phases.iter().enumerate() {
-                any |= chips.mark(&self.streams, phase, buf);
+                chips.mark(&self.streams, phase, buf);
             }
-            if any {
-                for (offset, &mask) in buf.iter().enumerate() {
-                    if mask != 0 {
-                        self.hits.push((from + offset, mask));
+            let (chunks, tail) = buf.as_chunks::<8>();
+            for (chunk_idx, &chunk) in chunks.iter().enumerate() {
+                if u64::from_ne_bytes(chunk) != 0 {
+                    let base = from + chunk_idx * 8;
+                    for (k, mask) in chunk.into_iter().enumerate() {
+                        if mask != 0 {
+                            self.hits.push((base + k, mask));
+                        }
                     }
+                }
+            }
+            let tail_base = from + chunks.len() * 8;
+            for (k, &mask) in tail.iter().enumerate() {
+                if mask != 0 {
+                    self.hits.push((tail_base + k, mask));
                 }
             }
             from += len;
         }
     }
 
+    pub(super) fn next_from(&self, cursor: &mut usize, from: usize) -> Option<(usize, Phases)> {
+        while let Some(&entry) = self.hits.get(*cursor) {
+            if entry.0 >= from {
+                return Some(entry);
+            }
+            *cursor += 1;
+        }
+        None
+    }
+
+    #[cfg(test)]
     pub(super) fn next(&self, from: usize) -> Option<(usize, Phases)> {
         let index = self.hits.partition_point(|&(pos, _)| pos < from);
         self.hits.get(index).copied()

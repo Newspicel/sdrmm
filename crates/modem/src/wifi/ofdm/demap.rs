@@ -11,49 +11,47 @@ const QAM64_ENERGY: f32 = 42.0;
 
 pub fn demap(
     points: &[Complex<f32>; FFT],
-    channel: &[Complex<f32>; FFT],
-    gain: f32,
+    weights: &[f32; FFT],
     modulation: Modulation,
     out: &mut [f32],
 ) {
     let bits = modulation.bits();
     for (index, carrier) in data_carriers().enumerate() {
-        let point = points[bin(carrier)];
-        let weight = channel[bin(carrier)].norm_sqr() / gain;
+        let idx = bin(carrier);
+        let point = points[idx];
+        let weight = weights[idx];
         let slot = &mut out[index * bits..(index + 1) * bits];
         match modulation {
-            Modulation::Bpsk => slot[0] = point.re,
+            Modulation::Bpsk => slot[0] = point.re * weight,
             Modulation::Qpsk => {
-                let scale = std::f32::consts::SQRT_2;
+                let scale = std::f32::consts::SQRT_2 * weight;
                 slot[0] = point.re * scale;
                 slot[1] = point.im * scale;
             }
             Modulation::Qam16 => {
                 let scale = QAM16_ENERGY.sqrt();
-                axis16(point.re * scale, &mut slot[..2]);
-                axis16(point.im * scale, &mut slot[2..]);
+                axis16(point.re * scale, weight, &mut slot[..2]);
+                axis16(point.im * scale, weight, &mut slot[2..]);
             }
             Modulation::Qam64 => {
                 let scale = QAM64_ENERGY.sqrt();
-                axis64(point.re * scale, &mut slot[..3]);
-                axis64(point.im * scale, &mut slot[3..]);
+                axis64(point.re * scale, weight, &mut slot[..3]);
+                axis64(point.im * scale, weight, &mut slot[3..]);
             }
-        }
-        for llr in slot {
-            *llr *= weight;
         }
     }
 }
 
-fn axis16(y: f32, out: &mut [f32]) {
-    out[0] = y;
-    out[1] = 2.0 - y.abs();
+fn axis16(y: f32, weight: f32, out: &mut [f32]) {
+    out[0] = y * weight;
+    out[1] = (2.0 - y.abs()) * weight;
 }
 
-fn axis64(y: f32, out: &mut [f32]) {
-    out[0] = y;
-    out[1] = 4.0 - y.abs();
-    out[2] = 2.0 - (y.abs() - 4.0).abs();
+fn axis64(y: f32, weight: f32, out: &mut [f32]) {
+    let ay = y.abs();
+    out[0] = y * weight;
+    out[1] = (4.0 - ay) * weight;
+    out[2] = (2.0 - (ay - 4.0).abs()) * weight;
 }
 
 pub fn soft(llr: f32) -> Soft {

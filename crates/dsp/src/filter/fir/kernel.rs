@@ -16,6 +16,9 @@ pub(super) const BLOCK_FLOATS: usize = 16;
 
 /// Blocks a kernel may compute side by side. The output's ragged end is computed as one such
 /// group and copied out, so a delay line keeps this many blocks of slack.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const GROUP_BLOCKS: usize = 1;
+#[cfg(not(target_arch = "aarch64"))]
 pub(crate) const GROUP_BLOCKS: usize = 4;
 const GROUP_FLOATS: usize = GROUP_BLOCKS * BLOCK_FLOATS;
 

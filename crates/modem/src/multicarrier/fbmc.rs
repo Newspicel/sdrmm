@@ -4,7 +4,9 @@ mod modulator;
 use std::f64::consts::TAU;
 
 use num_complex::Complex;
-use sdrmm_dsp::{Decibels, math::complex::narrow};
+use sdrmm_dsp::Decibels;
+#[cfg(test)]
+use sdrmm_dsp::math::complex::narrow;
 
 pub use self::{demod::FbmcDemod, modulator::FbmcMod};
 use super::allocation::centred_bin;
@@ -90,6 +92,7 @@ impl FbmcParams {
         centred_bin(index, self.allocated, self.subcarriers)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(super) fn kernels(&self) -> Vec<Vec<Complex<f32>>> {
         let p = self.prototype();

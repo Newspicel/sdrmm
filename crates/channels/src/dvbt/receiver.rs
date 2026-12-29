@@ -1,3 +1,5 @@
+use std::sync::{LazyLock, OnceLock};
+
 use num_complex::Complex;
 use sdrmm_decoder::SymbolTap;
 use sdrmm_dsp::{Nco, Soft, math::fft::Transform};
@@ -12,6 +14,9 @@ use super::{
 };
 use sdrmm_modem::dvb::{PACKET, dvbs::DvbsMetrics};
 
+static MAPS: LazyLock<[Mapping; 2]> = LazyLock::new(|| [Mapping::new(2048), Mapping::new(8192)]);
+static TABLES: OnceLock<Vec<Constellation>> = OnceLock::new();
+
 const LLR_SCALE: f32 = 4.0;
 const UNKNOWN_NOISE: f32 = 0.05;
 const NOISE_SMOOTHING: f32 = 0.1;
@@ -19,7 +24,7 @@ const STEER_GAIN: f32 = 0.5;
 const STEER_LIMIT: isize = 8;
 
 pub struct Receiver {
-    maps: [Mapping; 2],
+    maps: &'static [Mapping; 2],
     transforms: [Transform; 2],
     cfo_nco: Nco,
     ramp_nco: Nco,
@@ -33,7 +38,7 @@ pub struct Receiver {
     previous_tps: Vec<Complex<f32>>,
     words: Vec<[Soft; 6]>,
     reordered: Vec<[Soft; 6]>,
-    tables: Vec<Constellation>,
+    tables: &'static [Constellation],
     tap: Vec<Complex<f32>>,
     tapping: bool,
     tap_table: usize,
@@ -56,8 +61,14 @@ pub struct Receiver {
 impl Receiver {
     /// `beside` decodes on a thread of its own.
     pub fn new(low_priority: bool, beside: bool) -> Result<Self, ConstellationError> {
+        let shared_tables = if let Some(cached) = TABLES.get() {
+            cached.as_slice()
+        } else {
+            let built = tables()?;
+            TABLES.get_or_init(|| built).as_slice()
+        };
         Ok(Self {
-            maps: [Mapping::new(2048), Mapping::new(8192)],
+            maps: &MAPS,
             transforms: [Transform::forward(2048), Transform::forward(8192)],
             cfo_nco: Nco::new(0.0, 1.0),
             ramp_nco: Nco::new(0.0, 1.0),
@@ -71,7 +82,7 @@ impl Receiver {
             previous_tps: vec![Complex::new(0.0, 0.0); 68],
             words: vec![[0; 6]; 6048],
             reordered: vec![[0; 6]; 6048],
-            tables: tables()?,
+            tables: shared_tables,
             tap: Vec::with_capacity(6048),
             tapping: false,
             tap_table: 0,
@@ -326,11 +337,13 @@ impl Receiver {
         let map = &self.maps[index];
         let mut best = (f32::NEG_INFINITY, 0);
         for phase in 0..4 {
-            let mut score = 0.0;
-            for k in (3 * phase..map.carriers - 12).step_by(12) {
-                let a = self.spectrum[map.bin(k, offset)] * map.reference[k];
-                let b = self.spectrum[map.bin(k + 12, offset)] * map.reference[k + 12];
-                score += (b * a.conj()).re;
+            let mut score = 0.0f32;
+            let first = 3 * phase;
+            let mut a = self.spectrum[map.bin(first, offset)] * map.reference[first];
+            for k in (first + 12..map.carriers).step_by(12) {
+                let b = self.spectrum[map.bin(k, offset)] * map.reference[k];
+                score += b.re * a.re + b.im * a.im;
+                a = b;
             }
             if score > best.0 {
                 best = (score, phase);
@@ -393,24 +406,42 @@ impl Receiver {
                 * UNKNOWN_NOISE
         };
         let inv_ref = LLR_SCALE / reference.max(1e-12);
-        let mut noise = 0.0;
-        for (i, &k) in map.data[phase].iter().enumerate() {
-            let h = estimates[k];
-            let gain = h.norm_sqr().max(1e-12);
-            let point = self.spectrum[map.bin(k, offset)] * h.conj() / gain;
-            let scale = gain * inv_ref;
-            let (soft, nearest) = mapping::soften(point, table, params.bits, scale);
-            self.words[i] = soft;
-            noise += nearest * gain;
-            if self.tapping {
+        let noise = if self.tapping {
+            let mut noise = 0.0;
+            for (i, &k) in map.data[phase].iter().enumerate() {
+                let h = estimates[k];
+                let gain = h.norm_sqr().max(1e-12);
+                let inv_gain = gain.recip();
+                let s = self.spectrum[map.bin(k, offset)];
+                let point = Complex::new(
+                    (s.re * h.re + s.im * h.im) * inv_gain,
+                    (s.im * h.re - s.re * h.im) * inv_gain,
+                );
+                let scale = gain * inv_ref;
+                let (soft, nearest) = mapping::soften(point, table, params.bits, scale);
+                self.words[i] = soft;
+                noise += nearest * gain;
                 self.tap.push(point);
             }
-        }
-        if self.tapping {
             self.tapping = false;
             self.tap_table = table_index;
             self.tap_period = params.fft + params.guard;
-        }
+            noise
+        } else {
+            mapping::soften_carriers(
+                map,
+                &mapping::CarrierSoften {
+                    phase,
+                    offset,
+                    spectrum: &self.spectrum,
+                    estimates,
+                    table,
+                    bits: params.bits,
+                    inv_ref,
+                },
+                &mut self.words,
+            )
+        };
         let noise = noise / carriers;
         if noise.is_finite() {
             self.noise = if self.noise > 0.0 {

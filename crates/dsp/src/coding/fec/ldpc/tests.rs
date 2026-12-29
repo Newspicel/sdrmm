@@ -269,7 +269,7 @@ fn every_kernel_updates_a_layer_bit_exactly() {
             .map(|kernel| {
                 let mut gathered = gathered.clone();
                 let mut messages = messages.clone();
-                kernel.update(stride, correction, &mut gathered, &mut messages);
+                kernel.update(stride, correction, &mut gathered, &mut messages, false);
                 (gathered, messages)
             })
             .collect();
@@ -308,7 +308,27 @@ fn check_messages(inputs: &[f32]) -> Vec<f32> {
                 .flat_map(|&input| [(input * UNIT).round() as i16; 16])
                 .collect();
             let mut messages = vec![0; rows];
-            kernel.update(stride, Correction::new(UNIT), &mut gathered, &mut messages);
+            kernel.update(
+                stride,
+                Correction::new(UNIT),
+                &mut gathered,
+                &mut messages,
+                false,
+            );
+            let mut gathered_first: Vec<i16> = inputs
+                .iter()
+                .flat_map(|&input| [(input * UNIT).round() as i16; 16])
+                .collect();
+            let mut messages_first = vec![123; rows];
+            kernel.update(
+                stride,
+                Correction::new(UNIT),
+                &mut gathered_first,
+                &mut messages_first,
+                true,
+            );
+            assert_eq!(gathered_first, gathered);
+            assert_eq!(messages_first, messages);
             messages
         })
         .collect();
@@ -364,7 +384,13 @@ fn a_zero_correction_leaves_plain_min_sum() {
     assert_ne!(Correction::new(512.0), Correction::new(256.0));
     let mut gathered = [500i16, -700, 600, 900];
     let mut messages = [0; 4];
-    Kernel::Scalar.update(1, Correction::default(), &mut gathered, &mut messages);
+    Kernel::Scalar.update(
+        1,
+        Correction::default(),
+        &mut gathered,
+        &mut messages,
+        false,
+    );
     assert_eq!(messages, [-600, 500, -500, -500]);
     assert_eq!(gathered, messages);
 }

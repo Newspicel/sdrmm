@@ -94,6 +94,13 @@ struct Analytic {
     baseband: Vec<Complex<f32>>,
 }
 
+#[derive(Clone, Copy)]
+struct GateRun {
+    len: usize,
+    carrier: bool,
+    settled: bool,
+}
+
 pub struct CpmDemod<F = IqFront> {
     front: F,
     matched: RealDecimator,
@@ -116,8 +123,7 @@ pub struct CpmDemod<F = IqFront> {
     gate: Gate,
     demod_buf: Vec<f32>,
     filtered: Vec<f32>,
-    carrier_run: Vec<bool>,
-    settled_run: Vec<bool>,
+    runs: Vec<GateRun>,
     centred: Vec<f32>,
     retimed: Vec<f32>,
     retimed_carrier: Vec<bool>,
@@ -160,11 +166,10 @@ impl CpmDemod<IqFront> {
     }
 
     pub fn process(&mut self, iq: &[Complex<f32>], out: &mut Vec<f32>) {
-        self.carrier_run.clear();
-        self.settled_run.clear();
+        self.runs.clear();
         let quadrature = matches!(self.front.0, IqKind::Quadrature(_));
         if !quadrature {
-            self.gate_run(iq.iter().map(|s| (s.norm_sqr(), None)));
+            self.gate_run_power(iq.iter().map(Complex::norm_sqr));
         }
         match &mut self.front.0 {
             IqKind::Quadrature(demod) => demod.process(iq, &mut self.demod_buf),
@@ -184,18 +189,7 @@ impl CpmDemod<IqFront> {
             }
         }
         if quadrature {
-            let bound = WILD_LEVELS * self.level_max;
-            let (mut swing, alpha) = (self.swing_centre, self.swing_alpha);
-            let demod_buf = std::mem::take(&mut self.demod_buf);
-            self.gate_run(iq.iter().zip(&demod_buf).map(|(s, &f)| {
-                let wild = !f.is_finite() || (f - swing).abs() > bound;
-                if f.is_finite() {
-                    swing += alpha * (f.clamp(swing - bound, swing + bound) - swing);
-                }
-                (s.norm_sqr(), Some(wild))
-            }));
-            self.swing_centre = swing;
-            self.demod_buf = demod_buf;
+            self.gate_run_quadrature(iq);
         }
         self.finish(out);
     }
@@ -283,9 +277,8 @@ impl CpmDemod<RealFront> {
     }
 
     pub fn process_real(&mut self, audio: &[f32], out: &mut Vec<f32>) {
-        self.carrier_run.clear();
-        self.settled_run.clear();
-        self.gate_run(audio.iter().map(|&sample| (sample * sample, None)));
+        self.runs.clear();
+        self.gate_run_power(audio.iter().map(|&sample| sample * sample));
         match &mut self.front.0 {
             RealKind::Analytic(analytic) => {
                 let Analytic {
@@ -360,8 +353,7 @@ impl<F> CpmDemod<F> {
             gate: Gate::new(sps, receive_filter.len() + front_support),
             demod_buf: Vec::new(),
             filtered: Vec::new(),
-            carrier_run: Vec::new(),
-            settled_run: Vec::new(),
+            runs: Vec::with_capacity(64),
             centred: Vec::new(),
             retimed: Vec::new(),
             retimed_carrier: Vec::new(),
@@ -379,12 +371,8 @@ impl<F> CpmDemod<F> {
         ] {
             stage.reserve(block);
         }
-        for run in [
-            &mut self.carrier_run,
-            &mut self.settled_run,
-            &mut self.retimed_carrier,
-            &mut self.retimed_settled,
-        ] {
+        self.runs.reserve(block);
+        for run in [&mut self.retimed_carrier, &mut self.retimed_settled] {
             run.reserve(block);
         }
         self.sync.hold(block);
@@ -406,32 +394,121 @@ impl<F> CpmDemod<F> {
         f64::from(self.centre + self.offset) * self.centre_scale
     }
 
-    fn gate_run(&mut self, powers: impl ExactSizeIterator<Item = (f32, Option<bool>)>) {
-        let len = powers.len();
-        self.carrier_run.resize(len, false);
-        self.settled_run.resize(len, false);
-        if self.gate.always_keyed {
-            self.carrier_run.fill(true);
-            let need = self.gate.support.saturating_sub(self.gate.keyed);
-            if need == 0 {
-                self.settled_run.fill(true);
-            } else {
-                let unsettled = (need - 1).min(len);
-                self.settled_run[..unsettled].fill(false);
-                self.settled_run[unsettled..].fill(true);
-                self.gate.keyed = (self.gate.keyed + len).min(self.gate.support);
+    fn gate_always_keyed(&mut self, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let need = self.gate.support.saturating_sub(self.gate.keyed);
+        if need == 0 {
+            self.runs.push(GateRun {
+                len,
+                carrier: true,
+                settled: true,
+            });
+        } else {
+            let unsettled = (need - 1).min(len);
+            if unsettled > 0 {
+                self.runs.push(GateRun {
+                    len: unsettled,
+                    carrier: true,
+                    settled: false,
+                });
             }
+            let settled = len - unsettled;
+            if settled > 0 {
+                self.runs.push(GateRun {
+                    len: settled,
+                    carrier: true,
+                    settled: true,
+                });
+            }
+            self.gate.keyed = (self.gate.keyed + len).min(self.gate.support);
+        }
+    }
+
+    fn gate_run_power(&mut self, powers: impl ExactSizeIterator<Item = f32>) {
+        let len = powers.len();
+        if self.gate.always_keyed {
+            self.gate_always_keyed(len);
             return;
         }
         let mut gate = self.gate;
-        for ((carrier, settled), (power, wild)) in self
-            .carrier_run
-            .iter_mut()
-            .zip(&mut self.settled_run)
-            .zip(powers)
-        {
-            (*carrier, *settled) = gate.step(power, wild);
+        let mut cur: Option<GateRun> = None;
+        for power in powers {
+            let (carrier, settled) = gate.step_with::<false>(power, false);
+            match &mut cur {
+                Some(run) if run.carrier == carrier && run.settled == settled => run.len += 1,
+                Some(run) => {
+                    self.runs.push(*run);
+                    *run = GateRun {
+                        len: 1,
+                        carrier,
+                        settled,
+                    };
+                }
+                None => {
+                    cur = Some(GateRun {
+                        len: 1,
+                        carrier,
+                        settled,
+                    });
+                }
+            }
         }
+        if let Some(run) = cur {
+            self.runs.push(run);
+        }
+        self.gate = gate;
+    }
+
+    fn gate_run_quadrature(&mut self, iq: &[Complex<f32>]) {
+        let len = iq.len().min(self.demod_buf.len());
+        if self.gate.always_keyed {
+            let bound = WILD_LEVELS * self.level_max;
+            let (mut swing, alpha) = (self.swing_centre, self.swing_alpha);
+            for &f in &self.demod_buf[..len] {
+                if f.is_finite() {
+                    swing += alpha * (f.clamp(swing - bound, swing + bound) - swing);
+                }
+            }
+            self.swing_centre = swing;
+            self.gate_always_keyed(len);
+            return;
+        }
+        let bound = WILD_LEVELS * self.level_max;
+        let (mut swing, alpha) = (self.swing_centre, self.swing_alpha);
+        let mut gate = self.gate;
+        let mut cur: Option<GateRun> = None;
+        for (&s, &f) in iq[..len].iter().zip(&self.demod_buf[..len]) {
+            let finite = f.is_finite();
+            let wild = !finite || (f - swing).abs() > bound;
+            if finite {
+                swing += alpha * (f.clamp(swing - bound, swing + bound) - swing);
+            }
+            let (carrier, settled) = gate.step_with::<true>(s.norm_sqr(), wild);
+            match &mut cur {
+                Some(run) if run.carrier == carrier && run.settled == settled => run.len += 1,
+                Some(run) => {
+                    self.runs.push(*run);
+                    *run = GateRun {
+                        len: 1,
+                        carrier,
+                        settled,
+                    };
+                }
+                None => {
+                    cur = Some(GateRun {
+                        len: 1,
+                        carrier,
+                        settled,
+                    });
+                }
+            }
+        }
+        if let Some(run) = cur {
+            self.runs.push(run);
+        }
+        self.swing_centre = swing;
         self.gate = gate;
     }
 
@@ -443,20 +520,24 @@ impl<F> CpmDemod<F> {
     }
 
     fn centre_run(&mut self) {
-        let len = self.filtered.len().min(self.settled_run.len());
+        let len = self.filtered.len();
         self.centred.resize(len, 0.0);
         let mut centre = self.centre;
         let alpha = self.centre_alpha;
-        for ((dst, &sample), &settled) in self
-            .centred
-            .iter_mut()
-            .zip(&self.filtered[..len])
-            .zip(&self.settled_run[..len])
-        {
-            if settled {
-                centre += alpha * (sample - centre);
+        let mut pos = 0;
+        for &run in &self.runs {
+            if pos >= len {
+                break;
             }
-            *dst = sample - centre;
+            let end = (pos + run.len).min(len);
+            let src = &self.filtered[pos..end];
+            let dst = &mut self.centred[pos..end];
+            if run.settled {
+                centre = centre_settled_slice(src, dst, centre, alpha);
+            } else {
+                subtract_scalar(src, dst, centre);
+            }
+            pos = end;
         }
         self.centre = centre;
     }
@@ -466,27 +547,27 @@ impl<F> CpmDemod<F> {
         self.retimed.clear();
         self.retimed_carrier.clear();
         self.retimed_settled.clear();
+        let len = self.centred.len();
         let mut start = 0;
-        while start < self.centred.len() {
-            let (carrier, settled) = (self.carrier_run[start], self.settled_run[start]);
-            let mut end = start + 1;
-            while end < self.centred.len()
-                && self.carrier_run[end] == carrier
-                && self.settled_run[end] == settled
-            {
-                end += 1;
+        for index in 0..self.runs.len() {
+            if start >= len {
+                break;
             }
-            if !settled {
+            let run_spec = self.runs[index];
+            let end = (start + run_spec.len).min(len);
+            if !run_spec.settled {
                 self.release_burst();
             }
             let run = &self.centred[start..end];
-            if settled {
+            if run_spec.settled {
                 self.sync.process_real(run, &mut self.retimed);
             } else {
                 self.sync.process_real_held(run, &mut self.retimed);
             }
-            self.retimed_carrier.resize(self.retimed.len(), carrier);
-            self.retimed_settled.resize(self.retimed.len(), settled);
+            self.retimed_carrier
+                .resize(self.retimed.len(), run_spec.carrier);
+            self.retimed_settled
+                .resize(self.retimed.len(), run_spec.settled);
             start = end;
         }
     }
@@ -573,13 +654,26 @@ impl<F> CpmDemod<F> {
         self.gate.reset();
         self.demod_buf.clear();
         self.filtered.clear();
-        self.carrier_run.clear();
-        self.settled_run.clear();
+        self.runs.clear();
         self.centred.clear();
         self.retimed.clear();
         self.retimed_carrier.clear();
         self.retimed_settled.clear();
     }
+}
+
+fn subtract_scalar(src: &[f32], dst: &mut [f32], value: f32) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = s - value;
+    }
+}
+
+fn centre_settled_slice(src: &[f32], dst: &mut [f32], mut centre: f32, alpha: f32) -> f32 {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        centre += alpha * (s - centre);
+        *d = s - centre;
+    }
+    centre
 }
 
 /// How many times longer than four levels' the held peak lasts. The peak leaks on every inner

@@ -9,7 +9,7 @@ pub mod synth;
 pub use model::*;
 mod screen;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use num_complex::Complex;
 use sdrmm_decoder::aircraft::NON_ICAO_MARK;
@@ -149,11 +149,16 @@ impl Aircraft {
     }
 }
 
+static DEFAULT_RECEIVERS: LazyLock<Arc<[PpmDemod]>> =
+    LazyLock::new(|| phase_tables(INPUT_RATE_HZ).into());
+static SHORT_FLIPS: LazyLock<Vec<u32>> = LazyLock::new(|| PARITY.bit_overlays(SHORT_BYTES));
+static LONG_FLIPS: LazyLock<Vec<u32>> = LazyLock::new(|| PARITY.bit_overlays(LONG_BYTES));
+
 pub struct AdsbChannel {
     crc_fix: bool,
     configured_reference: Option<(f64, f64)>,
     live_reference: Option<(f64, f64)>,
-    receivers: Vec<PpmDemod>,
+    receivers: Arc<[PpmDemod]>,
     screen: PreambleScreen,
     frame_span: usize,
     cpr_pair_max_age: u64,
@@ -162,8 +167,8 @@ pub struct AdsbChannel {
     mag: Vec<f32>,
     stream_pos: u64,
     cpr: Vec<Aircraft>,
-    short_flips: Vec<u32>,
-    long_flips: Vec<u32>,
+    short_flips: &'static [u32],
+    long_flips: &'static [u32],
     chips: Vec<f32>,
     on_off: Mapping,
 }
@@ -811,8 +816,8 @@ impl AdsbChannel {
     fn chase(&self, sliced: &mut Sliced, at: u64) -> Option<(u8, usize, u32)> {
         let df = sliced.frame[0] >> 3;
         let (len, flips) = match df {
-            0 | 4 | 5 => (SHORT_BYTES, &self.short_flips),
-            16 | 17 | 18 | 20 | 21 => (LONG_BYTES, &self.long_flips),
+            0 | 4 | 5 => (SHORT_BYTES, self.short_flips),
+            16 | 17 | 18 | 20 | 21 => (LONG_BYTES, self.long_flips),
             _ => return None,
         };
         let weakest = weakest_bits(&sliced.reliability[..len * 8]);
@@ -936,7 +941,11 @@ impl NativeChannel for AdsbChannel {
         check_input_rate(ctx, &DESCRIPTOR)?;
         let p = params(&settings)?;
         check_params(&p)?;
-        let receivers = phase_tables(ctx.input_rate);
+        let receivers = if ctx.input_rate == INPUT_RATE_HZ {
+            Arc::clone(&DEFAULT_RECEIVERS)
+        } else {
+            phase_tables(ctx.input_rate).into()
+        };
         let frame_span = receivers.iter().map(|r| r.grid().span()).max().unwrap_or(0);
         let mut screen = PreambleScreen::new(&receivers);
         let carried = ctx.largest_block + frame_span;
@@ -954,8 +963,8 @@ impl NativeChannel for AdsbChannel {
             mag: Vec::with_capacity(carried),
             stream_pos: 0,
             cpr: Vec::with_capacity(TRACK_CACHE_LEN),
-            short_flips: PARITY.bit_overlays(SHORT_BYTES),
-            long_flips: PARITY.bit_overlays(LONG_BYTES),
+            short_flips: &SHORT_FLIPS,
+            long_flips: &LONG_FLIPS,
             chips: Vec::with_capacity(2 * LONG_BITS),
             on_off: Mapping::new(vec![0.0, 1.0]),
         })
@@ -989,7 +998,8 @@ impl Channel for AdsbChannel {
         let positions = (self.mag.len() + 1).saturating_sub(self.frame_span);
         self.screen.scan(&self.mag, positions);
         let mut at = 0;
-        while let Some((candidate, phases)) = self.screen.next(at) {
+        let mut cursor = 0;
+        while let Some((candidate, phases)) = self.screen.next_from(&mut cursor, at) {
             at = candidate + self.try_frame(candidate, phases, out).unwrap_or(1);
         }
 

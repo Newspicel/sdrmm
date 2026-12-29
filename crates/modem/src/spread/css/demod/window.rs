@@ -32,16 +32,30 @@ impl CssDemod {
         let whole = start.round();
         let base = whole as i64;
         let n = self.window.len();
-        let step = Complex::from_polar(1.0, -TAU * spin / n as f64);
-        let mut turn = Complex::from_polar(1.0, -TAU * spin * (whole - start) / n as f64);
-        for (offset, slot) in self.window.iter_mut().enumerate() {
-            let sample: Complex<f32> = usize::try_from(base + offset as i64)
-                .ok()
-                .and_then(|at| iq.get(at))
-                .copied()
-                .unwrap_or_default();
-            *slot = sample * narrow(turn);
-            turn *= step;
+        let in_bounds = base >= 0 && (base as usize).saturating_add(n) <= iq.len();
+        if spin == 0.0 && in_bounds {
+            let from = base as usize;
+            self.window.copy_from_slice(&iq[from..from + n]);
+        } else if in_bounds {
+            let from = base as usize;
+            let step = Complex::from_polar(1.0, -TAU * spin / n as f64);
+            let mut turn = Complex::from_polar(1.0, -TAU * spin * (whole - start) / n as f64);
+            for (slot, &sample) in self.window.iter_mut().zip(&iq[from..from + n]) {
+                *slot = sample * narrow(turn);
+                turn *= step;
+            }
+        } else {
+            let step = Complex::from_polar(1.0, -TAU * spin / n as f64);
+            let mut turn = Complex::from_polar(1.0, -TAU * spin * (whole - start) / n as f64);
+            for (offset, slot) in self.window.iter_mut().enumerate() {
+                let sample: Complex<f32> = usize::try_from(base + offset as i64)
+                    .ok()
+                    .and_then(|at| iq.get(at))
+                    .copied()
+                    .unwrap_or_default();
+                *slot = sample * narrow(turn);
+                turn *= step;
+            }
         }
         let fraction = start - whole;
         if fraction.abs() > FRACTION_FLOOR {
@@ -83,22 +97,36 @@ impl CssDemod {
         }
     }
 
-    pub(super) fn dechirp(&mut self) {
-        let n = self.window.len();
-        for k in 0..n {
-            let z = self.window[k] * self.reference[k];
-            self.dechirped[k] = z;
-            self.bins[k] = z;
+    pub(super) fn dechirp_time(&mut self) {
+        for ((dst, &w), &r) in self
+            .dechirped
+            .iter_mut()
+            .zip(&self.window)
+            .zip(&self.reference)
+        {
+            *dst = w * r;
         }
+    }
+
+    pub(super) fn dechirp_bins(&mut self) {
+        self.dechirp_time();
+        self.bins.copy_from_slice(&self.dechirped);
         self.fft.forward(&mut self.bins);
-        let scale = (n as f32).recip();
+    }
+
+    pub(super) fn dechirp(&mut self) {
+        self.dechirp_bins();
+        let scale = (self.window.len() as f32).recip();
         for (slot, bin) in self.energies.iter_mut().zip(&self.bins) {
             *slot = bin.norm_sqr() * scale;
         }
-        self.map_symbol_energies();
     }
 
-    fn map_symbol_energies(&mut self) {
+    pub(super) fn map_symbol_energies(&mut self) {
+        if self.stretch == 1.0 {
+            self.symbol_energies.copy_from_slice(&self.energies);
+            return;
+        }
         let n = self.energies.len();
         for (value, slot) in self.symbol_energies.iter_mut().enumerate() {
             let bin = (value as f64 * self.stretch).round() as usize % n;
@@ -137,23 +165,42 @@ impl CssDemod {
 
     fn moments(&self, tone: f64, split: usize) -> Moments {
         let n = self.dechirped.len();
-        let centres = [split as f64 / 2.0 - 0.5, (split + n) as f64 / 2.0 - 0.5];
+        let split = split.min(n);
+        let len0 = split as f64;
+        let len1 = (n - split) as f64;
         let fold = n as f64 * (1.0 - self.stretch);
-        let steps = [tone, tone + fold].map(|t| Complex::from_polar(1.0, -TAU * t / n as f64));
-        let mut turns = [Complex::new(1.0f64, 0.0); 2];
-        let mut moments = Moments::default();
-        for (k, z) in self.dechirped.iter().enumerate() {
-            let side = usize::from(k >= split);
-            let term = Complex::new(f64::from(z.re), f64::from(z.im)) * turns[side];
-            let lever = k as f64 - centres[side];
-            moments.sums[side] += term;
-            moments.slopes[side] += term * lever;
-            moments.spread[side] += lever * lever;
-            moments.lengths[side] += 1.0;
-            turns[0] *= steps[0];
-            turns[1] *= steps[1];
+        let step0 = Complex::from_polar(1.0, -TAU * tone / n as f64);
+        let step1 = Complex::from_polar(1.0, -TAU * (tone + fold) / n as f64);
+        let centre0 = len0 * 0.5 - 0.5;
+        let centre1 = split as f64 + len1 * 0.5 - 0.5;
+        let mut sum0 = Complex::new(0.0f64, 0.0);
+        let mut slope0 = Complex::new(0.0f64, 0.0);
+        let mut turn0 = Complex::new(1.0f64, 0.0);
+        for (k, z) in self.dechirped[..split].iter().enumerate() {
+            let term = Complex::new(f64::from(z.re), f64::from(z.im)) * turn0;
+            sum0 += term;
+            slope0 += term * (k as f64 - centre0);
+            turn0 *= step0;
         }
-        moments
+        let mut sum1 = Complex::new(0.0f64, 0.0);
+        let mut slope1 = Complex::new(0.0f64, 0.0);
+        let mut turn1 = Complex::from_polar(1.0, -TAU * (tone + fold) * split as f64 / n as f64);
+        for (offset, z) in self.dechirped[split..].iter().enumerate() {
+            let k = split + offset;
+            let term = Complex::new(f64::from(z.re), f64::from(z.im)) * turn1;
+            sum1 += term;
+            slope1 += term * (k as f64 - centre1);
+            turn1 *= step1;
+        }
+        Moments {
+            sums: [sum0, sum1],
+            slopes: [slope0, slope1],
+            spread: [
+                len0 * (len0 * len0 - 1.0) / 12.0,
+                len1 * (len1 * len1 - 1.0) / 12.0,
+            ],
+            lengths: [len0, len1],
+        }
     }
 }
 

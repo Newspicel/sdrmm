@@ -294,11 +294,24 @@ impl CssDemod {
         timing: Line,
         frequency: Line,
     ) -> f64 {
-        let n = self.params.chips() as i64;
-        self.phase_index(iq, preamble, timing, frequency);
+        let n = self.params.chips() as f64;
+        let mut sums = [Complex::new(0.0, 0.0); 3];
+        let mut previous: Option<(Complex<f64>, u32)> = None;
+        for (k, &known) in preamble.iter().enumerate() {
+            let peak = self.known_peak(iq, k, known, timing, frequency);
+            if let Some((before, value)) = previous {
+                let product = peak * before.conj();
+                let step =
+                    Complex::from_polar(1.0, TAU * (f64::from(known) - f64::from(value)) / n);
+                sums[0] += product * step.conj();
+                sums[1] += product;
+                sums[2] += product * step;
+            }
+            previous = Some((peak, known));
+        }
         let mut best = (f64::NEG_INFINITY, 0i64);
-        for slip in -SLIP_REACH..=SLIP_REACH {
-            let strength = self.hypotheses[slip.rem_euclid(n) as usize].norm_sqr();
+        for (idx, slip) in (-SLIP_REACH..=SLIP_REACH).enumerate() {
+            let strength = sums[idx].norm_sqr();
             if strength > best.0 {
                 best = (strength, slip);
             }
@@ -340,7 +353,7 @@ impl CssDemod {
     ) -> Complex<f64> {
         let index = symbol as f64;
         self.load(iq, timing.at(index), frequency.at(index), timing.slope);
-        self.dechirp();
+        self.dechirp_bins();
         let n = self.params.chips();
         let bin = self.bins[(f64::from(known) * self.stretch).round() as usize % n];
         Complex::new(f64::from(bin.re), f64::from(bin.im))
@@ -374,7 +387,7 @@ impl CssDemod {
                 frequency.at(k as f64),
                 timing.slope,
             );
-            self.dechirp();
+            self.dechirp_time();
             let split = self.wrap_point(known);
             if split == 0 || split >= self.params.chips() {
                 continue;

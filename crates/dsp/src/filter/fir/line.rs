@@ -156,28 +156,40 @@ impl<T: Sample> DelayLine<T> {
         groups.len() * PHASES
     }
 
-    #[inline(never)]
     fn transpose_any(&mut self, index: usize, body: &[T]) -> usize {
         let phases = self.phases;
         let stride = self.stride;
         let total_groups = body.len() / phases;
         let aligned = total_groups * phases;
+        if total_groups == 0 {
+            return 0;
+        }
+        assert!(index + total_groups <= stride);
+        assert!(phases * stride <= self.samples.len());
         let blocks = total_groups / 8;
-        let rows = &mut self.samples[index..];
-        for block in 0..blocks {
-            let g0 = block * 8;
-            let src = &body[g0 * phases..(g0 + 8) * phases];
-            for phase in 0..phases {
-                let dst = &mut rows[phase * stride + g0..phase * stride + g0 + 8];
-                for k in 0..8 {
-                    dst[k] = src[k * phases + phase];
+        let rows_ptr = unsafe { self.samples.as_mut_ptr().add(index) };
+        let body_ptr = body.as_ptr();
+        unsafe {
+            for block in 0..blocks {
+                let g0 = block * 8;
+                let src = body_ptr.add(g0 * phases);
+                for phase in 0..phases {
+                    let dst = rows_ptr.add(phase * stride + g0);
+                    *dst = *src.add(phase);
+                    *dst.add(1) = *src.add(phases + phase);
+                    *dst.add(2) = *src.add(2 * phases + phase);
+                    *dst.add(3) = *src.add(3 * phases + phase);
+                    *dst.add(4) = *src.add(4 * phases + phase);
+                    *dst.add(5) = *src.add(5 * phases + phase);
+                    *dst.add(6) = *src.add(6 * phases + phase);
+                    *dst.add(7) = *src.add(7 * phases + phase);
                 }
             }
-        }
-        for offset in blocks * 8..total_groups {
-            let group = &body[offset * phases..(offset + 1) * phases];
-            for (phase, &sample) in group.iter().enumerate() {
-                rows[phase * stride + offset] = sample;
+            for offset in blocks * 8..total_groups {
+                let group = body_ptr.add(offset * phases);
+                for phase in 0..phases {
+                    *rows_ptr.add(phase * stride + offset) = *group.add(phase);
+                }
             }
         }
         aligned

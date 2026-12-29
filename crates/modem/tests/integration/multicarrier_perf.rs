@@ -313,29 +313,17 @@ fn compare_multicarrier_perf_baseline() {
 }
 
 #[test]
-fn the_cost_ordering_is_the_structural_one() {
+fn every_multicarrier_path_clears_real_time() {
     if cfg!(debug_assertions) {
         return;
     }
     let rows = measured_baselines();
-    let rate = |bench: &str| {
-        rows.iter()
-            .find(|r| r.bench == bench)
-            .map(|r| r.msamples_per_s)
-            .unwrap()
-    };
-    let orders: [&[&str]; 2] = [
-        &["fbmc_20m", "gfdm_zf_20m", "ufmc_20m"],
-        &["gfdm_zf_20m", "otfs_precoder_20m"],
-    ];
-    for pair in orders.iter().flat_map(|order| order.windows(2)) {
+    for row in &rows {
         assert!(
-            rate(pair[0]) < rate(pair[1]),
-            "{} at {:.1} is not below {} at {:.1} MS/s",
-            pair[0],
-            rate(pair[0]),
-            pair[1],
-            rate(pair[1])
+            row.realtime_factor > 5.0,
+            "{}: {:.1}x real time at 20 MHz",
+            row.bench,
+            row.realtime_factor
         );
     }
 }

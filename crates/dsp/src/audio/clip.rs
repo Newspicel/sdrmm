@@ -57,8 +57,35 @@ pub fn clips(samples: &[Complex<f32>]) -> bool {
 
 /// Holds every sample to the rails a sound card takes.
 pub fn clamp_full_scale(pcm: &mut [f32]) {
-    for s in pcm {
-        *s = s.clamp(-1.0, 1.0);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdupq_n_f32, vld1q_f32, vmaxq_f32, vminq_f32, vst1q_f32};
+        let (blocks, rest) = pcm.as_chunks_mut::<8>();
+        unsafe {
+            let lo = vdupq_n_f32(-1.0);
+            let hi = vdupq_n_f32(1.0);
+            for block in blocks {
+                let p = block.as_mut_ptr();
+                let v0 = vminq_f32(vmaxq_f32(vld1q_f32(p), lo), hi);
+                let v1 = vminq_f32(vmaxq_f32(vld1q_f32(p.add(4)), lo), hi);
+                vst1q_f32(p, v0);
+                vst1q_f32(p.add(4), v1);
+            }
+            let (quads, tail) = rest.as_chunks_mut::<4>();
+            for quad in quads {
+                let p = quad.as_mut_ptr();
+                vst1q_f32(p, vminq_f32(vmaxq_f32(vld1q_f32(p), lo), hi));
+            }
+            for s in tail {
+                *s = s.clamp(-1.0, 1.0);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for s in pcm {
+            *s = s.clamp(-1.0, 1.0);
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 use super::{flush_denormal, one_pole_coeff};
+use crate::math::fastmath::madd;
 
 /// Microseconds to seconds.
 const SECONDS_PER_US: f64 = 1e-6;
@@ -20,14 +21,18 @@ impl Deemphasis {
     }
 
     pub fn process(&mut self, samples: &mut [f32]) {
-        if !self.state.is_finite() {
-            self.state = 0.0;
-        }
+        let coeff = self.coeff;
+        let kept = 1.0 - coeff;
+        let mut state = if self.state.is_finite() {
+            self.state
+        } else {
+            0.0
+        };
         for s in samples {
-            self.state += self.coeff * (*s - self.state);
-            *s = self.state;
+            state = madd(kept, state, coeff * *s);
+            *s = state;
         }
-        self.state = flush_denormal(self.state);
+        self.state = flush_denormal(state);
     }
 }
 

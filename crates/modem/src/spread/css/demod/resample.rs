@@ -76,11 +76,7 @@ impl CssDemod {
             let base = t.floor();
             let row = self.interpolator.row(t - base);
             let from = base as usize + 1 - HALF_TAPS;
-            let mut acc = Complex::new(0.0f32, 0.0);
-            for (w, s) in row.iter().zip(&self.source[from..from + 2 * HALF_TAPS]) {
-                acc += s * *w;
-            }
-            self.window[u] = acc;
+            self.window[u] = dot_real_complex(row, &self.source[from..from + 2 * HALF_TAPS]);
         }
         true
     }
@@ -96,6 +92,14 @@ impl CssDemod {
         let n = self.window.len() as f64;
         let step = Complex::from_polar(1.0, -TAU * spin / n);
         let mut turn = Complex::from_polar(1.0, -TAU * spin * (first as f64 - start) / n);
+        if first >= 0 && (first as usize).saturating_add(span) <= iq.len() {
+            let from = first as usize;
+            for (slot, &sample) in self.source[..span].iter_mut().zip(&iq[from..from + span]) {
+                *slot = sample * Complex::new(turn.re as f32, turn.im as f32);
+                turn *= step;
+            }
+            return;
+        }
         for (i, slot) in self.source[..span].iter_mut().enumerate() {
             let sample: Complex<f32> = usize::try_from(first + i as i64)
                 .ok()
@@ -105,5 +109,44 @@ impl CssDemod {
             *slot = sample * Complex::new(turn.re as f32, turn.im as f32);
             turn *= step;
         }
+    }
+}
+
+fn dot_real_complex(weights: &[f32], samples: &[Complex<f32>]) -> Complex<f32> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vld2q_f32};
+        let len = weights.len().min(samples.len());
+        let n = len & !3;
+        let mut i = 0;
+        let (mut re, mut im) = unsafe {
+            let mut ar = vdupq_n_f32(0.0);
+            let mut ai = vdupq_n_f32(0.0);
+            let wp = weights.as_ptr();
+            let sp = samples.as_ptr().cast::<f32>();
+            while i < n {
+                let w = vld1q_f32(wp.add(i));
+                let s = vld2q_f32(sp.add(2 * i));
+                ar = vfmaq_f32(ar, s.0, w);
+                ai = vfmaq_f32(ai, s.1, w);
+                i += 4;
+            }
+            (vaddvq_f32(ar), vaddvq_f32(ai))
+        };
+        for (&w, &s) in weights[i..len].iter().zip(&samples[i..len]) {
+            re += s.re * w;
+            im += s.im * w;
+        }
+        Complex::new(re, im)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut re = 0.0f32;
+        let mut im = 0.0f32;
+        for (&w, &s) in weights.iter().zip(samples) {
+            re += s.re * w;
+            im += s.im * w;
+        }
+        Complex::new(re, im)
     }
 }

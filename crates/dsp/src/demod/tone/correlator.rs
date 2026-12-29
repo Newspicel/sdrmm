@@ -62,6 +62,10 @@ impl ToneCorrelator<f32> {
     pub fn process_pair_diff(plus: &mut Self, minus: &mut Self, input: &[f32], out: &mut Vec<f32>) {
         out.clear();
         out.reserve(input.len());
+        if plus.buf.len() == minus.buf.len() && plus.pos == minus.pos {
+            Self::process_pair_diff_aligned(plus, minus, input, out);
+            return;
+        }
         let p_norm = plus.norm;
         let m_norm = minus.norm;
         let mut idx = 0;
@@ -82,9 +86,64 @@ impl ToneCorrelator<f32> {
         }
     }
 
+    fn process_pair_diff_aligned(
+        plus: &mut Self,
+        minus: &mut Self,
+        input: &[f32],
+        out: &mut Vec<f32>,
+    ) {
+        let len = plus.buf.len();
+        let p_norm = plus.norm;
+        let m_norm = minus.norm;
+        let mut pos = plus.pos;
+        let mut p_acc = plus.acc;
+        let mut m_acc = minus.acc;
+        let (p_rot, p_exit) = (plus.rot, plus.exit);
+        let (m_rot, m_exit) = (minus.rot, minus.exit);
+        let mut cursor = 0;
+        while cursor < input.len() {
+            let until_wrap = len - pos;
+            let until_p_rebuild = plus.rebuild_every.saturating_sub(plus.since_rebuild).max(1);
+            let until_m_rebuild = minus
+                .rebuild_every
+                .saturating_sub(minus.since_rebuild)
+                .max(1);
+            let chunk_len = (input.len() - cursor)
+                .min(until_wrap)
+                .min(until_p_rebuild)
+                .min(until_m_rebuild);
+            let src = &input[cursor..cursor + chunk_len];
+            let p_ring = &mut plus.buf[pos..pos + chunk_len];
+            let m_ring = &mut minus.buf[pos..pos + chunk_len];
+            run_pair_chunk(
+                src, p_ring, m_ring, &mut p_acc, &mut m_acc, p_rot, p_exit, p_norm, m_rot, m_exit,
+                m_norm, out,
+            );
+            pos += chunk_len;
+            if pos == len {
+                pos = 0;
+            }
+            plus.pos = pos;
+            minus.pos = pos;
+            plus.acc = p_acc;
+            minus.acc = m_acc;
+            plus.since_rebuild += chunk_len;
+            minus.since_rebuild += chunk_len;
+            if plus.since_rebuild >= plus.rebuild_every {
+                plus.rebuild();
+                p_acc = plus.acc;
+            }
+            if minus.since_rebuild >= minus.rebuild_every {
+                minus.rebuild();
+                m_acc = minus.acc;
+            }
+            cursor += chunk_len;
+        }
+    }
+
     #[inline(always)]
     fn step_norm_sqr(&mut self, sample: f32) -> f64 {
-        let sample = sample.finite_or_zero();
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let leaving = self.buf[self.pos];
         self.buf[self.pos] = sample;
         self.pos += 1;
@@ -101,6 +160,156 @@ impl ToneCorrelator<f32> {
             self.rebuild();
         }
         self.acc.norm_sqr()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pair_chunk(
+    src: &[f32],
+    p_ring: &mut [f32],
+    m_ring: &mut [f32],
+    p_acc: &mut Complex<f64>,
+    m_acc: &mut Complex<f64>,
+    p_rot: Complex<f64>,
+    p_exit: Complex<f64>,
+    p_norm: f32,
+    m_rot: Complex<f64>,
+    m_exit: Complex<f64>,
+    m_norm: f32,
+    out: &mut Vec<f32>,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vdupq_n_f64, vfmaq_f64, vfmsq_f64, vgetq_lane_f64, vld1q_f64, vmulq_f64,
+        };
+        let rot_re_arr = [p_rot.re, m_rot.re];
+        let rot_im_arr = [p_rot.im, m_rot.im];
+        let exit_re_arr = [p_exit.re, m_exit.re];
+        let exit_im_arr = [p_exit.im, m_exit.im];
+        let acc_re_arr = [p_acc.re, m_acc.re];
+        let acc_im_arr = [p_acc.im, m_acc.im];
+        let mut p_sq = [0.0f32; 4];
+        let mut m_sq = [0.0f32; 4];
+        let n4 = src.len() & !3;
+        unsafe {
+            let rot_re = vld1q_f64(rot_re_arr.as_ptr());
+            let rot_im = vld1q_f64(rot_im_arr.as_ptr());
+            let exit_re = vld1q_f64(exit_re_arr.as_ptr());
+            let exit_im = vld1q_f64(exit_im_arr.as_ptr());
+            let mut acc_re = vld1q_f64(acc_re_arr.as_ptr());
+            let mut acc_im = vld1q_f64(acc_im_arr.as_ptr());
+            let mut idx = 0;
+            while idx < n4 {
+                for k in 0..4 {
+                    let raw = *src.get_unchecked(idx + k);
+                    let sample = if raw.is_finite() { raw } else { 0.0 };
+                    let p_old = *p_ring.get_unchecked(idx + k);
+                    let m_old = *m_ring.get_unchecked(idx + k);
+                    *p_ring.get_unchecked_mut(idx + k) = sample;
+                    *m_ring.get_unchecked_mut(idx + k) = sample;
+                    let vs = vdupq_n_f64(f64::from(sample));
+                    let vl_arr = [f64::from(p_old), f64::from(m_old)];
+                    let vl = vld1q_f64(vl_arr.as_ptr());
+                    let nr = vfmsq_f64(
+                        vfmsq_f64(vfmaq_f64(vs, acc_re, rot_re), acc_im, rot_im),
+                        exit_re,
+                        vl,
+                    );
+                    let ni = vfmsq_f64(
+                        vfmaq_f64(vmulq_f64(acc_re, rot_im), acc_im, rot_re),
+                        exit_im,
+                        vl,
+                    );
+                    acc_re = nr;
+                    acc_im = ni;
+                    let sq = vfmaq_f64(vmulq_f64(nr, nr), ni, ni);
+                    p_sq[k] = vgetq_lane_f64::<0>(sq) as f32;
+                    m_sq[k] = vgetq_lane_f64::<1>(sq) as f32;
+                }
+                let diff = sqrt_diff_4(p_sq, p_norm, m_sq, m_norm);
+                out.extend_from_slice(&diff);
+                idx += 4;
+            }
+            for k in n4..src.len() {
+                let raw = *src.get_unchecked(k);
+                let sample = if raw.is_finite() { raw } else { 0.0 };
+                let p_old = *p_ring.get_unchecked(k);
+                let m_old = *m_ring.get_unchecked(k);
+                *p_ring.get_unchecked_mut(k) = sample;
+                *m_ring.get_unchecked_mut(k) = sample;
+                let vs = vdupq_n_f64(f64::from(sample));
+                let vl_arr = [f64::from(p_old), f64::from(m_old)];
+                let vl = vld1q_f64(vl_arr.as_ptr());
+                let nr = vfmsq_f64(
+                    vfmsq_f64(vfmaq_f64(vs, acc_re, rot_re), acc_im, rot_im),
+                    exit_re,
+                    vl,
+                );
+                let ni = vfmsq_f64(
+                    vfmaq_f64(vmulq_f64(acc_re, rot_im), acc_im, rot_re),
+                    exit_im,
+                    vl,
+                );
+                acc_re = nr;
+                acc_im = ni;
+                let sq = vfmaq_f64(vmulq_f64(nr, nr), ni, ni);
+                let pv = (vgetq_lane_f64::<0>(sq)).sqrt() as f32 * p_norm;
+                let mv = (vgetq_lane_f64::<1>(sq)).sqrt() as f32 * m_norm;
+                out.push(pv - mv);
+            }
+            *p_acc = Complex::new(vgetq_lane_f64::<0>(acc_re), vgetq_lane_f64::<0>(acc_im));
+            *m_acc = Complex::new(vgetq_lane_f64::<1>(acc_re), vgetq_lane_f64::<1>(acc_im));
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut pa = *p_acc;
+        let mut ma = *m_acc;
+        let mut p_sq = [0.0f32; 4];
+        let mut m_sq = [0.0f32; 4];
+        let n4 = src.len() & !3;
+        let mut idx = 0;
+        while idx < n4 {
+            for k in 0..4 {
+                let raw = src[idx + k];
+                let sample = if raw.is_finite() { raw } else { 0.0 };
+                let s = f64::from(sample);
+                let pl = f64::from(p_ring[idx + k]);
+                let ml = f64::from(m_ring[idx + k]);
+                p_ring[idx + k] = sample;
+                m_ring[idx + k] = sample;
+                let pre = pa.re * p_rot.re - pa.im * p_rot.im + s - p_exit.re * pl;
+                let pim = pa.re * p_rot.im + pa.im * p_rot.re - p_exit.im * pl;
+                pa = Complex::new(pre, pim);
+                let mre = ma.re * m_rot.re - ma.im * m_rot.im + s - m_exit.re * ml;
+                let mim = ma.re * m_rot.im + ma.im * m_rot.re - m_exit.im * ml;
+                ma = Complex::new(mre, mim);
+                p_sq[k] = pa.norm_sqr() as f32;
+                m_sq[k] = ma.norm_sqr() as f32;
+            }
+            let diff = sqrt_diff_4(p_sq, p_norm, m_sq, m_norm);
+            out.extend_from_slice(&diff);
+            idx += 4;
+        }
+        for k in n4..src.len() {
+            let raw = src[k];
+            let sample = if raw.is_finite() { raw } else { 0.0 };
+            let s = f64::from(sample);
+            let pl = f64::from(p_ring[k]);
+            let ml = f64::from(m_ring[k]);
+            p_ring[k] = sample;
+            m_ring[k] = sample;
+            let pre = pa.re * p_rot.re - pa.im * p_rot.im + s - p_exit.re * pl;
+            let pim = pa.re * p_rot.im + pa.im * p_rot.re - p_exit.im * pl;
+            pa = Complex::new(pre, pim);
+            let mre = ma.re * m_rot.re - ma.im * m_rot.im + s - m_exit.re * ml;
+            let mim = ma.re * m_rot.im + ma.im * m_rot.re - m_exit.im * ml;
+            ma = Complex::new(mre, mim);
+            out.push(pa.norm_sqr().sqrt() as f32 * p_norm - ma.norm_sqr().sqrt() as f32 * m_norm);
+        }
+        *p_acc = pa;
+        *m_acc = ma;
     }
 }
 

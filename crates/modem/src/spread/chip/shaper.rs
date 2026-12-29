@@ -10,6 +10,7 @@ const MIN_SPS: usize = 2;
 pub struct ChipShaper {
     sps: usize,
     taps: Vec<f32>,
+    rev_taps: Vec<f32>,
 }
 
 impl ChipShaper {
@@ -19,9 +20,12 @@ impl ChipShaper {
             sps >= MIN_SPS,
             "a shaped chip needs at least two samples, got {sps}"
         );
+        let taps = pulse::root_raised_cosine(sps as f64, alpha, span, Norm::Energy);
+        let rev_taps = taps.iter().rev().copied().collect();
         Self {
             sps,
-            taps: pulse::root_raised_cosine(sps as f64, alpha, span, Norm::Energy),
+            taps,
+            rev_taps,
         }
     }
 
@@ -60,22 +64,43 @@ impl ChipShaper {
     }
 
     pub fn matched(&self, wave: &[Complex<f32>], out: &mut Vec<Complex<f32>>) {
+        let len = wave.len();
+        let taps_len = self.taps.len();
         let shift = 2 * self.delay();
         out.clear();
-        out.resize(wave.len(), Complex::new(0.0, 0.0));
-        for (n, slot) in out.iter_mut().enumerate() {
-            let mut re = 0.0f64;
-            let mut im = 0.0f64;
-            let top = n + shift;
-            for (j, &h) in self.taps.iter().enumerate() {
-                let Some(&s) = top.checked_sub(j).and_then(|i| wave.get(i)) else {
-                    continue;
-                };
-                re += f64::from(h) * f64::from(s.re);
-                im += f64::from(h) * f64::from(s.im);
-            }
-            *slot = Complex::new(re as f32, im as f32);
+        out.resize(len, Complex::new(0.0, 0.0));
+        if len == 0 || taps_len == 0 {
+            return;
         }
+        let interior_start = (taps_len - 1).saturating_sub(shift).min(len);
+        let interior_end = len.saturating_sub(shift).max(interior_start);
+        for (n, slot) in out[..interior_start].iter_mut().enumerate() {
+            *slot = self.matched_edge(wave, n + shift);
+        }
+        if interior_end > interior_start {
+            let base = interior_start + shift + 1 - taps_len;
+            convolve_interior(
+                &wave[base..],
+                &self.rev_taps,
+                &mut out[interior_start..interior_end],
+            );
+        }
+        for (offset, slot) in out[interior_end..].iter_mut().enumerate() {
+            *slot = self.matched_edge(wave, interior_end + offset + shift);
+        }
+    }
+
+    fn matched_edge(&self, wave: &[Complex<f32>], top: usize) -> Complex<f32> {
+        let mut re = 0.0f64;
+        let mut im = 0.0f64;
+        for (j, &h) in self.taps.iter().enumerate() {
+            let Some(&s) = top.checked_sub(j).and_then(|i| wave.get(i)) else {
+                continue;
+            };
+            re += f64::from(h) * f64::from(s.re);
+            im += f64::from(h) * f64::from(s.im);
+        }
+        Complex::new(re as f32, im as f32)
     }
 
     #[must_use]
@@ -86,13 +111,50 @@ impl ChipShaper {
         origin: usize,
         group_chips: usize,
     ) -> f64 {
+        let full_groups = known.len() / group_chips;
+        let sps = self.sps;
+        let needed = full_groups
+            .checked_mul(group_chips)
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|last| last.checked_mul(sps))
+            .and_then(|span| origin.checked_add(span));
+        if needed.is_some_and(|last| last < filtered.len()) {
+            let mut score = 0.0f64;
+            for (g, group) in known.chunks_exact(group_chips).enumerate() {
+                let mut at = origin + g * group_chips * sps;
+                let mut re0 = 0.0f32;
+                let mut im0 = 0.0f32;
+                let mut re1 = 0.0f32;
+                let mut im1 = 0.0f32;
+                let (pairs, rest) = group.as_chunks::<2>();
+                for &[w0, w1] in pairs {
+                    let y0 = filtered[at];
+                    let y1 = filtered[at + sps];
+                    at += 2 * sps;
+                    re0 += y0.re * w0.re + y0.im * w0.im;
+                    im0 += y0.im * w0.re - y0.re * w0.im;
+                    re1 += y1.re * w1.re + y1.im * w1.im;
+                    im1 += y1.im * w1.re - y1.re * w1.im;
+                }
+                for &want in rest {
+                    let y = filtered[at];
+                    at += sps;
+                    re0 += y.re * want.re + y.im * want.im;
+                    im0 += y.im * want.re - y.re * want.im;
+                }
+                let re = f64::from(re0 + re1);
+                let im = f64::from(im0 + im1);
+                score += (re * re + im * im).sqrt();
+            }
+            return score;
+        }
         let mut score = 0.0f64;
         for (g, group) in known.chunks_exact(group_chips).enumerate() {
             let first = g * group_chips;
             let mut re = 0.0f64;
             let mut im = 0.0f64;
             for (c, &want) in group.iter().enumerate() {
-                let Some(&y) = filtered.get(origin + (first + c) * self.sps) else {
+                let Some(&y) = filtered.get(origin + (first + c) * sps) else {
                     continue;
                 };
                 re += f64::from(y.re) * f64::from(want.re) + f64::from(y.im) * f64::from(want.im);
@@ -126,6 +188,61 @@ impl ChipShaper {
             let at = origin + (first_chip + c) * self.sps;
             *slot = filtered.get(at).copied().unwrap_or(Complex::new(0.0, 0.0));
         }
+    }
+}
+
+fn convolve_interior(wave: &[Complex<f32>], rev_taps: &[f32], out: &mut [Complex<f32>]) {
+    let taps = rev_taps.len();
+    debug_assert!(wave.len() >= out.len() + taps - 1);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{vdupq_n_f32, vfmaq_f32, vld1q_f32, vst1q_f32};
+        let n8 = out.len() & !7;
+        let wp = wave.as_ptr().cast::<f32>();
+        let dp = out.as_mut_ptr().cast::<f32>();
+        let mut n = 0;
+        unsafe {
+            while n < n8 {
+                let mut a0 = vdupq_n_f32(0.0);
+                let mut a1 = vdupq_n_f32(0.0);
+                let mut a2 = vdupq_n_f32(0.0);
+                let mut a3 = vdupq_n_f32(0.0);
+                for (k, &h) in rev_taps.iter().enumerate() {
+                    let vh = vdupq_n_f32(h);
+                    let src = wp.add(2 * (n + k));
+                    a0 = vfmaq_f32(a0, vld1q_f32(src), vh);
+                    a1 = vfmaq_f32(a1, vld1q_f32(src.add(4)), vh);
+                    a2 = vfmaq_f32(a2, vld1q_f32(src.add(8)), vh);
+                    a3 = vfmaq_f32(a3, vld1q_f32(src.add(12)), vh);
+                }
+                let dst = dp.add(2 * n);
+                vst1q_f32(dst, a0);
+                vst1q_f32(dst.add(4), a1);
+                vst1q_f32(dst.add(8), a2);
+                vst1q_f32(dst.add(12), a3);
+                n += 8;
+            }
+            while n + 2 <= out.len() {
+                let mut a0 = vdupq_n_f32(0.0);
+                for (k, &h) in rev_taps.iter().enumerate() {
+                    a0 = vfmaq_f32(a0, vld1q_f32(wp.add(2 * (n + k))), vdupq_n_f32(h));
+                }
+                vst1q_f32(dp.add(2 * n), a0);
+                n += 2;
+            }
+        }
+        n
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for (n, slot) in out.iter_mut().enumerate().skip(done) {
+        let mut re = 0.0f32;
+        let mut im = 0.0f32;
+        for (&s, &h) in wave[n..n + taps].iter().zip(rev_taps) {
+            re += s.re * h;
+            im += s.im * h;
+        }
+        *slot = Complex::new(re, im);
     }
 }
 

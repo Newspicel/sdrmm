@@ -13,7 +13,7 @@ pub(crate) use block::{RdsOffset, check_block, corrected_word};
 use num_complex::Complex;
 use sdrmm_decoder::{SymbolTap, Tally};
 use sdrmm_dsp::{
-    ComplexOnePole, Costas, Decimator, Nco, Pll, SymbolSync,
+    ComplexOnePole, Costas, Decimator, DualMixDecimator, Pll, SymbolSync,
     coding::fec::{Acceptance, chase},
     design_cosine_biphase, design_lowpass,
 };
@@ -122,10 +122,7 @@ const PTY_NAMES: [&str; 32] = [
 
 pub(crate) struct RdsDecoder {
     mpx_rate: f64,
-    pilot_nco: Nco,
-    data_nco: Nco,
-    pilot_decim: Decimator,
-    data_decim: Decimator,
+    front: DualMixDecimator,
     presence: Presence,
     pilot_narrow: ComplexOnePole,
     pll: Pll,
@@ -136,8 +133,6 @@ pub(crate) struct RdsDecoder {
     alphabet: Constellation,
     differential: SoftDifferentialDecoder,
     frames: GroupDecoder,
-    pilot_mix: Vec<Complex<f32>>,
-    data_mix: Vec<Complex<f32>>,
     pilot_bb: Vec<Complex<f32>>,
     data_bb: Vec<Complex<f32>>,
     carrier_free: Vec<Complex<f32>>,
@@ -155,10 +150,7 @@ impl RdsDecoder {
         let anti_alias = anti_alias(mpx_rate, baseband_rate, factor);
         Self {
             mpx_rate,
-            pilot_nco: Nco::new(-PILOT_HZ as f32, mpx_rate as f32),
-            data_nco: Nco::new(-3.0 * PILOT_HZ as f32, mpx_rate as f32),
-            pilot_decim: Decimator::new(&anti_alias, factor),
-            data_decim: Decimator::new(&anti_alias, factor),
+            front: DualMixDecimator::new(&anti_alias, factor, -PILOT_HZ, -3.0 * PILOT_HZ, mpx_rate),
             presence: Presence::new(mpx_rate, baseband_rate),
             pilot_narrow: ComplexOnePole::new(baseband_rate, PILOT_CUTOFF_HZ, PILOT_STAGES),
             pll: Pll::new(
@@ -174,8 +166,6 @@ impl RdsDecoder {
             alphabet: tables::bpsk(),
             differential: SoftDifferentialDecoder::new(),
             frames: GroupDecoder::default(),
-            pilot_mix: Vec::new(),
-            data_mix: Vec::new(),
             pilot_bb: Vec::new(),
             data_bb: Vec::new(),
             carrier_free: Vec::new(),
@@ -190,8 +180,6 @@ impl RdsDecoder {
     #[must_use]
     pub(crate) fn holding(mut self, block: usize) -> Self {
         let narrow = block.div_ceil(decimation(self.mpx_rate)) + 1;
-        self.pilot_mix.reserve(block);
-        self.data_mix.reserve(block);
         for baseband in [
             &mut self.pilot_bb,
             &mut self.data_bb,
@@ -211,27 +199,28 @@ impl RdsDecoder {
         self.points.clear();
         let (listening, woke) = self.presence.listen(mpx.len(), keep_pilot);
         if !listening {
-            self.pilot_nco.skip(mpx.len());
-            self.data_nco.skip(mpx.len());
+            self.front.skip(mpx.len());
             self.pilot_bb.clear();
             return;
         }
         if woke {
-            self.pilot_decim.reset();
-            self.data_decim.reset();
+            self.front.reset();
         }
         self.front_end(mpx);
         let read = self.frames.blocks_read;
         self.carrier_free.clear();
+        self.carrier_free.reserve(self.pilot_bb.len());
+        let mut locked = self.pilot_locked;
         for (&pilot, &data) in self.pilot_bb.iter().zip(&self.data_bb) {
             let _ = self.pll.process(self.pilot_narrow.process(pilot));
-            self.pilot_locked |= self.pll.lock() > PILOT_LOCK_ON;
-            self.carrier_free.push(if self.pilot_locked {
+            locked |= self.pll.lock() > PILOT_LOCK_ON;
+            self.carrier_free.push(if locked {
                 data * self.pll.harmonic(3.0).conj()
             } else {
                 data
             });
         }
+        self.pilot_locked = locked;
         self.matched.process(&self.carrier_free, &mut self.shaped);
 
         self.symbols.clear();
@@ -249,14 +238,8 @@ impl RdsDecoder {
     }
 
     fn front_end(&mut self, mpx: &[f32]) {
-        let zero = Complex::new(0.0, 0.0);
-        self.pilot_mix.resize(mpx.len(), zero);
-        self.data_mix.resize(mpx.len(), zero);
-        self.pilot_nco.mix_real_into(mpx, &mut self.pilot_mix);
-        self.data_nco.mix_real_into(mpx, &mut self.data_mix);
-        self.pilot_decim
-            .process(&self.pilot_mix, &mut self.pilot_bb);
-        self.data_decim.process(&self.data_mix, &mut self.data_bb);
+        self.front
+            .process(mpx, &mut self.pilot_bb, &mut self.data_bb);
         debug_assert_eq!(
             self.pilot_bb.len(),
             self.data_bb.len(),
@@ -289,7 +272,7 @@ impl RdsDecoder {
 
     /// The phase, in turns, at which the next sample meets the pilot mixer.
     pub(crate) fn pilot_turns(&self) -> f64 {
-        self.pilot_nco.turns()
+        self.front.first_turns()
     }
 
     /// Blocks no repair could read, and blocks read but dropped with their group at a sync loss.

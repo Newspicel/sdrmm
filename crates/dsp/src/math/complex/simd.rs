@@ -995,20 +995,26 @@ mod neon {
     }
 
     pub(super) unsafe fn magnitudes_raw(iq: &[Complex<f32>], dst: *mut f32) {
-        let (blocks, rest) = iq.as_chunks::<8>();
+        let (wide, rest16) = iq.as_chunks::<16>();
         let mut offset = 0;
         unsafe {
-            for block in blocks {
+            for block in wide {
                 let p = block.as_ptr().cast::<f32>();
                 let v0 = vld2q_f32(p);
                 let v1 = vld2q_f32(p.add(8));
+                let v2 = vld2q_f32(p.add(16));
+                let v3 = vld2q_f32(p.add(24));
                 let m0 = vsqrtq_f32(vfmaq_f32(vmulq_f32(v0.1, v0.1), v0.0, v0.0));
                 let m1 = vsqrtq_f32(vfmaq_f32(vmulq_f32(v1.1, v1.1), v1.0, v1.0));
+                let m2 = vsqrtq_f32(vfmaq_f32(vmulq_f32(v2.1, v2.1), v2.0, v2.0));
+                let m3 = vsqrtq_f32(vfmaq_f32(vmulq_f32(v3.1, v3.1), v3.0, v3.0));
                 vst1q_f32(dst.add(offset), m0);
                 vst1q_f32(dst.add(offset + 4), m1);
-                offset += 8;
+                vst1q_f32(dst.add(offset + 8), m2);
+                vst1q_f32(dst.add(offset + 12), m3);
+                offset += 16;
             }
-            let (quads, tail) = rest.as_chunks::<4>();
+            let (quads, tail) = rest16.as_chunks::<4>();
             for quad in quads {
                 let v = vld2q_f32(quad.as_ptr().cast());
                 let m = vsqrtq_f32(vfmaq_f32(vmulq_f32(v.1, v.1), v.0, v.0));

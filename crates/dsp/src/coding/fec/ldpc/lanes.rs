@@ -56,13 +56,15 @@ impl Kernel {
     /// Updates one layer: `gathered` holds each circulant's totals row by row and comes back
     /// as the change to them, `messages` the layer's check messages. Each message is the sum,
     /// through `correction`, of the three weakest other inputs of its check, which is every
-    /// other input of a check of up to four.
+    /// other input of a check of up to four. When `first_sweep` is set, `messages` is treated as
+    /// all zero without being read.
     pub(super) fn update(
         self,
         stride: usize,
         correction: Correction,
         gathered: &mut [i16],
         messages: &mut [i16],
+        first_sweep: bool,
     ) {
         let rows = messages.len() - messages.len() % stride;
         let layer = Layer {
@@ -72,13 +74,24 @@ impl Kernel {
             gathered: gathered[..rows].as_mut_ptr(),
             messages: messages.as_mut_ptr(),
         };
-        match self {
-            Self::Scalar => unsafe { layer.checks::<i16>(0..stride) },
-            Self::Vector => layer.vector(),
-            #[cfg(target_arch = "x86_64")]
-            Self::Wide => unsafe { layer.wide() },
-            #[cfg(target_arch = "x86_64")]
-            Self::Wide512 => unsafe { layer.wide512() },
+        if first_sweep {
+            match self {
+                Self::Scalar => unsafe { layer.checks::<i16, true>(0..stride) },
+                Self::Vector => layer.vector::<true>(),
+                #[cfg(target_arch = "x86_64")]
+                Self::Wide => unsafe { layer.wide::<true>() },
+                #[cfg(target_arch = "x86_64")]
+                Self::Wide512 => unsafe { layer.wide512::<true>() },
+            }
+        } else {
+            match self {
+                Self::Scalar => unsafe { layer.checks::<i16, false>(0..stride) },
+                Self::Vector => layer.vector::<false>(),
+                #[cfg(target_arch = "x86_64")]
+                Self::Wide => unsafe { layer.wide::<false>() },
+                #[cfg(target_arch = "x86_64")]
+                Self::Wide512 => unsafe { layer.wide512::<false>() },
+            }
         }
     }
 }
@@ -645,21 +658,122 @@ struct Layer {
     messages: *mut i16,
 }
 
+const MAX_CACHED_DEGREE: usize = 32;
+
 impl Layer {
     /// Updates the checks of `lanes` a whole `V` at a time. Lanes past the last whole `V` are
     /// left alone.
     #[inline(always)]
-    unsafe fn checks<V: Lanes>(self, lanes: Range<usize>) {
+    unsafe fn checks<V: Lanes, const FIRST: bool>(self, lanes: Range<usize>) {
+        let degree = self.rows.checked_div(self.stride).unwrap_or(0);
+        if degree == 0 {
+            return;
+        }
         let curve = Curve::<V>::new(self.correction);
+        let max_v = V::splat(i16::MAX);
         let mut lane = lanes.start;
+        if degree <= MAX_CACHED_DEGREE {
+            let mut vals = [curve.zero; MAX_CACHED_DEGREE];
+            let mut mags = [curve.zero; MAX_CACHED_DEGREE];
+            let mut prevs = [curve.zero; MAX_CACHED_DEGREE];
+            while lane + V::WIDTH <= lanes.end {
+                let mut at = lane;
+                let value0 = if FIRST {
+                    unsafe { V::load(self.gathered.add(at)) }
+                } else {
+                    let prev = unsafe { V::load(self.messages.add(at)) };
+                    prevs[0] = prev;
+                    unsafe { V::load(self.gathered.add(at)) }.minus_saturating(prev)
+                };
+                let mag0 = value0.magnitude();
+                vals[0] = value0;
+                mags[0] = mag0;
+                let mut sign = value0;
+                let mut first = mag0;
+                let mut second = max_v;
+                let mut third = max_v;
+                if degree > 1 {
+                    at += self.stride;
+                    let value1 = if FIRST {
+                        unsafe { V::load(self.gathered.add(at)) }
+                    } else {
+                        let prev = unsafe { V::load(self.messages.add(at)) };
+                        prevs[1] = prev;
+                        unsafe { V::load(self.gathered.add(at)) }.minus_saturating(prev)
+                    };
+                    let mag1 = value1.magnitude();
+                    vals[1] = value1;
+                    mags[1] = mag1;
+                    sign = sign.xor(value1);
+                    second = first.most(mag1);
+                    first = first.least(mag1);
+                    for d in 2..degree {
+                        at += self.stride;
+                        let value = if FIRST {
+                            unsafe { V::load(self.gathered.add(at)) }
+                        } else {
+                            let prev = unsafe { V::load(self.messages.add(at)) };
+                            prevs[d] = prev;
+                            unsafe { V::load(self.gathered.add(at)) }.minus_saturating(prev)
+                        };
+                        let magnitude = value.magnitude();
+                        vals[d] = value;
+                        mags[d] = magnitude;
+                        sign = sign.xor(value);
+                        let above_first = first.most(magnitude);
+                        first = first.least(magnitude);
+                        let above_second = second.most(above_first);
+                        second = second.least(above_first);
+                        third = third.least(above_second);
+                    }
+                }
+                let pair = curve.join(first, second);
+                let without_first = curve.join(second, third).least(curve.limit);
+                let without_second = curve.join(first, third).least(curve.limit);
+                let without_third = pair.least(curve.limit);
+                let all = curve.join(pair, third).least(curve.limit);
+                let mut at = lane;
+                for d in 0..degree {
+                    let value = vals[d];
+                    let magnitude = mags[d];
+                    let chosen = magnitude.pick(
+                        first,
+                        without_first,
+                        magnitude.pick(
+                            second,
+                            without_second,
+                            magnitude.pick(third, without_third, all),
+                        ),
+                    );
+                    let flip = sign.xor(value).sign();
+                    let message = chosen.xor(flip).minus(flip);
+                    unsafe {
+                        let delta = if FIRST {
+                            message
+                        } else {
+                            message.minus_saturating(prevs[d])
+                        };
+                        delta.store(self.gathered.add(at));
+                        message.store(self.messages.add(at));
+                    }
+                    at += self.stride;
+                }
+                lane += V::WIDTH;
+            }
+            return;
+        }
         while lane + V::WIDTH <= lanes.end {
-            let mut first = V::splat(i16::MAX);
-            let mut second = first;
-            let mut third = first;
+            let mut first = max_v;
+            let mut second = max_v;
+            let mut third = max_v;
             let mut sign = curve.zero;
             for at in (lane..self.rows).step_by(self.stride) {
-                let value = unsafe { V::load(self.gathered.add(at)) }
-                    .minus_saturating(unsafe { V::load(self.messages.add(at)) });
+                let value = if FIRST {
+                    unsafe { V::load(self.gathered.add(at)) }
+                } else {
+                    unsafe { V::load(self.gathered.add(at)) }
+                        .minus_saturating(unsafe { V::load(self.messages.add(at)) })
+                };
                 sign = sign.xor(value);
                 let magnitude = value.magnitude();
                 let above_first = first.most(magnitude);
@@ -674,8 +788,15 @@ impl Layer {
             let without_third = pair.least(curve.limit);
             let all = curve.join(pair, third).least(curve.limit);
             for at in (lane..self.rows).step_by(self.stride) {
-                let previous = unsafe { V::load(self.messages.add(at)) };
-                let value = unsafe { V::load(self.gathered.add(at)) }.minus_saturating(previous);
+                let (previous, value) = if FIRST {
+                    (curve.zero, unsafe { V::load(self.gathered.add(at)) })
+                } else {
+                    let prev = unsafe { V::load(self.messages.add(at)) };
+                    (
+                        prev,
+                        unsafe { V::load(self.gathered.add(at)) }.minus_saturating(prev),
+                    )
+                };
                 let magnitude = value.magnitude();
                 let chosen = magnitude.pick(
                     first,
@@ -689,9 +810,12 @@ impl Layer {
                 let flip = sign.xor(value).sign();
                 let message = chosen.xor(flip).minus(flip);
                 unsafe {
-                    message
-                        .minus_saturating(previous)
-                        .store(self.gathered.add(at));
+                    let delta = if FIRST {
+                        message
+                    } else {
+                        message.minus_saturating(previous)
+                    };
+                    delta.store(self.gathered.add(at));
                     message.store(self.messages.add(at));
                 }
             }
@@ -707,55 +831,55 @@ impl Layer {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn vector(self) {
+    fn vector<const FIRST: bool>(self) {
         use std::arch::aarch64::int16x8_t;
         let (pairs, rest) = self.split(0, 16);
         let (single, loose) = self.split(rest.start, 8);
         unsafe {
-            self.checks::<[int16x8_t; 2]>(pairs);
-            self.checks::<int16x8_t>(single);
-            self.checks::<i16>(loose);
+            self.checks::<[int16x8_t; 2], FIRST>(pairs);
+            self.checks::<int16x8_t, FIRST>(single);
+            self.checks::<i16, FIRST>(loose);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn vector(self) {
+    fn vector<const FIRST: bool>(self) {
         use std::arch::x86_64::__m128i;
         let (whole, loose) = self.split(0, 8);
         unsafe {
-            self.checks::<__m128i>(whole);
-            self.checks::<i16>(loose);
+            self.checks::<__m128i, FIRST>(whole);
+            self.checks::<i16, FIRST>(loose);
         }
     }
 
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    fn vector(self) {
-        unsafe { self.checks::<i16>(0..self.stride) };
+    fn vector<const FIRST: bool>(self) {
+        unsafe { self.checks::<i16, FIRST>(0..self.stride) };
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    unsafe fn wide(self) {
+    unsafe fn wide<const FIRST: bool>(self) {
         use std::arch::x86_64::__m256i;
         let (pairs, rest) = self.split(0, 32);
         let (single, loose) = self.split(rest.start, 16);
         unsafe {
-            self.checks::<[__m256i; 2]>(pairs);
-            self.checks::<__m256i>(single);
-            self.checks::<i16>(loose);
+            self.checks::<[__m256i; 2], FIRST>(pairs);
+            self.checks::<__m256i, FIRST>(single);
+            self.checks::<i16, FIRST>(loose);
         }
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx512bw,avx2")]
-    unsafe fn wide512(self) {
+    unsafe fn wide512<const FIRST: bool>(self) {
         use std::arch::x86_64::{__m256i, __m512i};
         let (whole, rest) = self.split(0, 32);
         let (half, loose) = self.split(rest.start, 16);
         unsafe {
-            self.checks::<__m512i>(whole);
-            self.checks::<__m256i>(half);
-            self.checks::<i16>(loose);
+            self.checks::<__m512i, FIRST>(whole);
+            self.checks::<__m256i, FIRST>(half);
+            self.checks::<i16, FIRST>(loose);
         }
     }
 }

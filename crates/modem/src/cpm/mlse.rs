@@ -25,6 +25,7 @@ pub struct MlseDetector {
     response: SymbolResponse,
     states: usize,
     branch: Vec<f32>,
+    costs: Vec<f32>,
     decides: Vec<u8>,
     tail: usize,
     pending: Vec<f32>,
@@ -68,6 +69,7 @@ impl MlseDetector {
                     * response.taps().iter().map(|&c| c * c).sum::<f32>()),
             states,
             branch: vec![0.0; states * m],
+            costs: vec![0.0; WINDOW_SYMBOLS * states * m],
             decides: vec![0; states * m],
             tail: training_tail(taps),
             pending: Vec::with_capacity(WINDOW_SYMBOLS),
@@ -157,6 +159,7 @@ impl MlseDetector {
             m,
             states,
             branch,
+            costs,
             decides,
             pending,
             pending_gain,
@@ -170,6 +173,8 @@ impl MlseDetector {
             ..
         } = self;
         let (m, states) = (*m, *states);
+        let transitions = states * m;
+        let pow2_mask = states.is_power_of_two().then_some(states - 1);
 
         for k in 0..len {
             let (done, ahead) = alpha.split_at_mut((k + 1) * states);
@@ -177,13 +182,36 @@ impl MlseDetector {
             let next = &mut ahead[..states];
             next.fill(f32::INFINITY);
             let (y, gain) = (pending[k], pending_gain[k]);
-            for (state, &from) in prev.iter().enumerate() {
-                for sym in 0..m {
-                    let error = y - gain * branch[state * m + sym];
-                    let metric = from + error * error;
-                    let to = (state * m + sym) % states;
-                    if metric < next[to] {
-                        next[to] = metric;
+            let step_costs = &mut costs[k * transitions..(k + 1) * transitions];
+            compute_branch_costs(branch, y, gain, step_costs);
+            if m == 2
+                && let Some(mask) = pow2_mask
+            {
+                for (state, &from) in prev.iter().enumerate() {
+                    let base = state << 1;
+                    let c0 = from + step_costs[base];
+                    let to0 = base & mask;
+                    if c0 < next[to0] {
+                        next[to0] = c0;
+                    }
+                    let c1 = from + step_costs[base | 1];
+                    let to1 = (base | 1) & mask;
+                    if c1 < next[to1] {
+                        next[to1] = c1;
+                    }
+                }
+            } else {
+                for (state, &from) in prev.iter().enumerate() {
+                    let base = state * m;
+                    for sym in 0..m {
+                        let metric = from + step_costs[base + sym];
+                        let to = match pow2_mask {
+                            Some(mask) => (base + sym) & mask,
+                            None => (base + sym) % states,
+                        };
+                        if metric < next[to] {
+                            next[to] = metric;
+                        }
                     }
                 }
             }
@@ -196,22 +224,56 @@ impl MlseDetector {
         beta_next.fill(0.0);
         decisions.clear();
         for k in (0..len).rev() {
-            let (y, gain) = (pending[k], pending_gain[k]);
+            let step_costs = &costs[k * transitions..(k + 1) * transitions];
             beta.fill(f32::INFINITY);
             marginal.fill(f32::INFINITY);
-            for state in 0..states {
-                let behind = alpha[k * states + state];
-                for sym in 0..m {
-                    let error = y - gain * branch[state * m + sym];
-                    let onward = error * error + beta_next[(state * m + sym) % states];
-                    if onward < beta[state] {
-                        beta[state] = onward;
+            if m == 2
+                && let Some(mask) = pow2_mask
+            {
+                let mut m0 = f32::INFINITY;
+                let mut m1 = f32::INFINITY;
+                for state in 0..states {
+                    let behind = alpha[k * states + state];
+                    let base = state << 1;
+                    let on0 = step_costs[base] + beta_next[base & mask];
+                    let on1 = step_costs[base | 1] + beta_next[(base | 1) & mask];
+                    beta[state] = on0.min(on1);
+                    let t0 = behind + on0;
+                    if decides[base] == 0 {
+                        m0 = m0.min(t0);
+                    } else {
+                        m1 = m1.min(t0);
                     }
-                    let decided = decides[state * m + sym] as usize;
-                    let total = behind + onward;
-                    if total < marginal[decided] {
-                        marginal[decided] = total;
+                    let t1 = behind + on1;
+                    if decides[base | 1] == 0 {
+                        m0 = m0.min(t1);
+                    } else {
+                        m1 = m1.min(t1);
                     }
+                }
+                marginal[0] = m0;
+                marginal[1] = m1;
+            } else {
+                for state in 0..states {
+                    let behind = alpha[k * states + state];
+                    let base = state * m;
+                    let mut best_beta = f32::INFINITY;
+                    for sym in 0..m {
+                        let to = match pow2_mask {
+                            Some(mask) => (base + sym) & mask,
+                            None => (base + sym) % states,
+                        };
+                        let onward = step_costs[base + sym] + beta_next[to];
+                        if onward < best_beta {
+                            best_beta = onward;
+                        }
+                        let decided = decides[base + sym] as usize;
+                        let total = behind + onward;
+                        if total < marginal[decided] {
+                            marginal[decided] = total;
+                        }
+                    }
+                    beta[state] = best_beta;
                 }
             }
             if k < emit {
@@ -240,6 +302,33 @@ impl MlseDetector {
         self.pending_gain.truncate(keep);
         self.alpha
             .copy_within(emitted * self.states..(emitted + 1) * self.states, 0);
+    }
+}
+
+fn compute_branch_costs(branch: &[f32], y: f32, gain: f32, out: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{vdupq_n_f32, vfmsq_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+        let n = branch.len() & !3;
+        let bp = branch.as_ptr();
+        let op = out.as_mut_ptr();
+        let mut i = 0;
+        unsafe {
+            let vy = vdupq_n_f32(y);
+            let vg = vdupq_n_f32(gain);
+            while i < n {
+                let err = vfmsq_f32(vy, vg, vld1q_f32(bp.add(i)));
+                vst1q_f32(op.add(i), vmulq_f32(err, err));
+                i += 4;
+            }
+        }
+        i
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for (dst, &b) in out[done..].iter_mut().zip(&branch[done..]) {
+        let err = y - gain * b;
+        *dst = err * err;
     }
 }
 

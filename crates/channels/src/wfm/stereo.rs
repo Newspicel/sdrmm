@@ -1,7 +1,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use num_complex::Complex;
-use sdrmm_dsp::{ComplexOnePole, Decimator, Deemphasis, Nco, Pll, one_pole_coeff};
+use sdrmm_dsp::{ComplexOnePole, Deemphasis, MixDecimator, Pll, one_pole_coeff};
 
 use sdrmm_decoder::AUDIO_RATE;
 
@@ -19,9 +19,7 @@ const BLEND_TAU_S: f64 = 0.05;
 /// signal. The pilot loop runs on the decimated pilot, so only its slow phase correction is
 /// applied, once per audio sample.
 pub(super) struct StereoDemux {
-    subcarrier: Nco,
-    mixed: Vec<Complex<f32>>,
-    decim: Decimator,
+    decim: MixDecimator,
     side_bb: Vec<Complex<f32>>,
     side: Vec<f32>,
     filter: ComplexOnePole,
@@ -45,9 +43,7 @@ impl StereoDemux {
         deemphasis: Deemphasis,
     ) -> Self {
         Self {
-            subcarrier: Nco::new(-SUBCARRIER_HZ as f32, mpx_rate as f32),
-            mixed: Vec::new(),
-            decim: Decimator::new(decim_taps, decim_factor),
+            decim: MixDecimator::new(decim_taps, decim_factor, -SUBCARRIER_HZ, mpx_rate),
             side_bb: Vec::new(),
             side: Vec::new(),
             filter: ComplexOnePole::new(pilot_rate, PILOT_CUTOFF_HZ, PILOT_STAGES),
@@ -71,7 +67,6 @@ impl StereoDemux {
     /// Holds room for blocks of up to `block` composite samples, so the first one grows nothing.
     #[must_use]
     pub(super) fn holding(mut self, block: usize) -> Self {
-        self.mixed.reserve(block);
         self.side_bb.reserve(block);
         self.side.reserve(block);
         self
@@ -79,7 +74,7 @@ impl StereoDemux {
 
     /// Puts the subcarrier mixer at twice the pilot mixer's phase.
     pub(super) fn align(&mut self, pilot_turns: f64) {
-        self.subcarrier.set_phase(2.0 * pilot_turns);
+        self.decim.set_phase(2.0 * pilot_turns);
     }
 
     pub(super) fn process(
@@ -89,20 +84,30 @@ impl StereoDemux {
         sum: &[f32],
         out: &mut Vec<f32>,
     ) {
-        self.mixed.resize(composite.len(), Complex::new(0.0, 0.0));
-        self.subcarrier.mix_real_into(composite, &mut self.mixed);
-        self.decim.process(&self.mixed, &mut self.side_bb);
+        self.decim.process(composite, &mut self.side_bb);
         self.demodulate(pilot);
         self.deemphasis.process(&mut self.side);
         self.update_blend();
         debug_assert_eq!(sum.len(), self.side.len(), "stereo paths drifted apart");
         out.clear();
-        out.reserve(2 * sum.len());
-        for (&mid, &side) in sum.iter().zip(&self.side) {
-            self.blend += self.blend_coeff * (self.target - self.blend);
-            let side = side * self.blend;
-            out.push(mid + side);
-            out.push(mid - side);
+        let len = sum.len().min(self.side.len());
+        out.reserve(2 * len);
+        if (self.target - self.blend).abs() < 1e-6 {
+            self.blend = self.target;
+            mix_stereo_const(&sum[..len], &self.side[..len], self.blend, out);
+        } else {
+            let coeff = self.blend_coeff;
+            let target = self.target;
+            let mut blend = self.blend;
+            let dst = out.spare_capacity_mut();
+            for (i, (&mid, &side)) in sum[..len].iter().zip(&self.side[..len]).enumerate() {
+                blend += coeff * (target - blend);
+                let scaled = side * blend;
+                dst[2 * i].write(mid + scaled);
+                dst[2 * i + 1].write(mid - scaled);
+            }
+            unsafe { out.set_len(2 * len) };
+            self.blend = blend;
         }
     }
 
@@ -111,6 +116,7 @@ impl StereoDemux {
         let mut pilots = pilot.iter();
         let side_bb = std::mem::take(&mut self.side_bb);
         self.side.clear();
+        self.side.reserve(side_bb.len());
         for &baseband in &side_bb {
             if self.since_pilot >= self.audio_per_pilot
                 && let Some(&next) = pilots.next()
@@ -142,6 +148,54 @@ impl StereoDemux {
         } else if lock < LOCK_OFF {
             self.target = 0.0;
         }
+    }
+}
+
+fn mix_stereo_const(sum: &[f32], side: &[f32], blend: f32, out: &mut Vec<f32>) {
+    let len = sum.len().min(side.len());
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<f32>();
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{
+            float32x4x2_t, vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst2q_f32, vsubq_f32,
+        };
+        let n = len & !3;
+        unsafe {
+            let mp = sum.as_ptr();
+            let sp = side.as_ptr();
+            if blend == 0.0 {
+                let mut i = 0;
+                while i < n {
+                    let m = vld1q_f32(mp.add(i));
+                    vst2q_f32(dst.add(2 * i), float32x4x2_t(m, m));
+                    i += 4;
+                }
+            } else {
+                let vb = vdupq_n_f32(blend);
+                let mut i = 0;
+                while i < n {
+                    let m = vld1q_f32(mp.add(i));
+                    let s = vmulq_f32(vld1q_f32(sp.add(i)), vb);
+                    vst2q_f32(
+                        dst.add(2 * i),
+                        float32x4x2_t(vaddq_f32(m, s), vsubq_f32(m, s)),
+                    );
+                    i += 4;
+                }
+            }
+        }
+        n
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    unsafe {
+        for i in done..len {
+            let m = sum[i];
+            let s = side[i] * blend;
+            dst.add(2 * i).write(m + s);
+            dst.add(2 * i + 1).write(m - s);
+        }
+        out.set_len(2 * len);
     }
 }
 

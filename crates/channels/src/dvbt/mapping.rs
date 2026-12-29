@@ -122,6 +122,137 @@ pub fn point(word: usize, bits: usize, alpha: usize) -> Complex<f32> {
     Complex::new(axis(0), axis(1)) / power.sqrt()
 }
 
+pub struct CarrierSoften<'a> {
+    pub phase: usize,
+    pub offset: isize,
+    pub spectrum: &'a [Complex<f32>],
+    pub estimates: &'a [Complex<f32>],
+    pub table: &'a [Complex<f32>],
+    pub bits: usize,
+    pub inv_ref: f32,
+}
+
+#[inline]
+pub fn soften_carriers(map: &Mapping, input: &CarrierSoften<'_>, words: &mut [[Soft; 6]]) -> f32 {
+    let data = &map.data[input.phase];
+    let offset = input.offset;
+    let spectrum = input.spectrum;
+    let estimates = input.estimates;
+    let table = input.table;
+    let inv_ref = input.inv_ref;
+    let limit = f32::from(CONFIDENT);
+    let clamp_soft = |diff: f32, scale: f32| (diff * scale).clamp(-limit, limit) as Soft;
+    let mut noise = 0.0f32;
+    match input.bits {
+        2 => {
+            let a0 = table[0].re;
+            let a1 = table[2].re;
+            for (slot, &k) in words.iter_mut().zip(data) {
+                let h = estimates[k];
+                let gain = h.norm_sqr().max(1e-12);
+                let inv_gain = gain.recip();
+                let s = spectrum[map.bin(k, offset)];
+                let re = (s.re * h.re + s.im * h.im) * inv_gain;
+                let im = (s.im * h.re - s.re * h.im) * inv_gain;
+                let scale = gain * inv_ref;
+                let dr0 = (re - a0) * (re - a0);
+                let dr1 = (re - a1) * (re - a1);
+                let di0 = (im - a0) * (im - a0);
+                let di1 = (im - a1) * (im - a1);
+                *slot = [
+                    clamp_soft(dr0 - dr1, scale),
+                    clamp_soft(di0 - di1, scale),
+                    0,
+                    0,
+                    0,
+                    0,
+                ];
+                noise += (dr0.min(dr1) + di0.min(di1)) * gain;
+            }
+        }
+        4 => {
+            let levels = [table[0].re, table[2].re, table[8].re, table[10].re];
+            for (slot, &k) in words.iter_mut().zip(data) {
+                let h = estimates[k];
+                let gain = h.norm_sqr().max(1e-12);
+                let inv_gain = gain.recip();
+                let s = spectrum[map.bin(k, offset)];
+                let re = (s.re * h.re + s.im * h.im) * inv_gain;
+                let im = (s.im * h.re - s.re * h.im) * inv_gain;
+                let scale = gain * inv_ref;
+                let dr = levels.map(|a| (re - a) * (re - a));
+                let di = levels.map(|a| (im - a) * (im - a));
+                let r01 = dr[0].min(dr[1]);
+                let r23 = dr[2].min(dr[3]);
+                let i01 = di[0].min(di[1]);
+                let i23 = di[2].min(di[3]);
+                *slot = [
+                    clamp_soft(r01 - r23, scale),
+                    clamp_soft(i01 - i23, scale),
+                    clamp_soft(dr[0].min(dr[2]) - dr[1].min(dr[3]), scale),
+                    clamp_soft(di[0].min(di[2]) - di[1].min(di[3]), scale),
+                    0,
+                    0,
+                ];
+                noise += (r01.min(r23) + i01.min(i23)) * gain;
+            }
+        }
+        _ => {
+            let levels = [
+                table[0].re,
+                table[2].re,
+                table[8].re,
+                table[10].re,
+                table[32].re,
+                table[34].re,
+                table[40].re,
+                table[42].re,
+            ];
+            for (slot, &k) in words.iter_mut().zip(data) {
+                let h = estimates[k];
+                let gain = h.norm_sqr().max(1e-12);
+                let inv_gain = gain.recip();
+                let s = spectrum[map.bin(k, offset)];
+                let re = (s.re * h.re + s.im * h.im) * inv_gain;
+                let im = (s.im * h.re - s.re * h.im) * inv_gain;
+                let scale = gain * inv_ref;
+                let dr = levels.map(|a| (re - a) * (re - a));
+                let di = levels.map(|a| (im - a) * (im - a));
+                let r01 = dr[0].min(dr[1]);
+                let r23 = dr[2].min(dr[3]);
+                let r45 = dr[4].min(dr[5]);
+                let r67 = dr[6].min(dr[7]);
+                let r03 = r01.min(r23);
+                let r47 = r45.min(r67);
+                let i01 = di[0].min(di[1]);
+                let i23 = di[2].min(di[3]);
+                let i45 = di[4].min(di[5]);
+                let i67 = di[6].min(di[7]);
+                let i03 = i01.min(i23);
+                let i47 = i45.min(i67);
+                *slot = [
+                    clamp_soft(r03 - r47, scale),
+                    clamp_soft(i03 - i47, scale),
+                    clamp_soft(r01.min(r45) - r23.min(r67), scale),
+                    clamp_soft(i01.min(i45) - i23.min(i67), scale),
+                    clamp_soft(
+                        dr[0].min(dr[2]).min(dr[4].min(dr[6]))
+                            - dr[1].min(dr[3]).min(dr[5].min(dr[7])),
+                        scale,
+                    ),
+                    clamp_soft(
+                        di[0].min(di[2]).min(di[4].min(di[6]))
+                            - di[1].min(di[3]).min(di[5].min(di[7])),
+                        scale,
+                    ),
+                ];
+                noise += (r03.min(r47) + i03.min(i47)) * gain;
+            }
+        }
+    }
+    noise
+}
+
 #[inline]
 pub fn soften(
     value: Complex<f32>,

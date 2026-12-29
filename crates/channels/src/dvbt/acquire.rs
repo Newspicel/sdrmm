@@ -73,17 +73,53 @@ impl Acquisition {
 
     /// Each sample's product with the one an FFT length earlier, and the power of both.
     fn products(&mut self, iq: &[Complex<f32>], n: usize, count: usize) {
-        let pairs = iq[..count].iter().zip(&iq[n..n + count]);
-        let out = self
-            .re
-            .iter_mut()
-            .zip(&mut self.im)
-            .zip(&mut self.power)
-            .zip(pairs);
-        for (((re, im), power), (a, b)) in out {
-            *re = b.re * a.re + b.im * a.im;
-            *im = b.im * a.re - b.re * a.im;
-            *power = a.re * a.re + a.im * a.im + b.re * b.re + b.im * b.im;
+        let len = count
+            .min(self.re.len())
+            .min(self.im.len())
+            .min(self.power.len())
+            .min(iq.len().saturating_sub(n));
+        let a_slice = &iq[..len];
+        let b_slice = &iq[n..n + len];
+        let re_out = &mut self.re[..len];
+        let im_out = &mut self.im[..len];
+        let pw_out = &mut self.power[..len];
+        #[cfg(target_arch = "aarch64")]
+        let done = {
+            use std::arch::aarch64::{vfmaq_f32, vfmsq_f32, vld2q_f32, vmulq_f32, vst1q_f32};
+            let blocks = len & !3;
+            unsafe {
+                let ap = a_slice.as_ptr().cast::<f32>();
+                let bp = b_slice.as_ptr().cast::<f32>();
+                let rp = re_out.as_mut_ptr();
+                let ip = im_out.as_mut_ptr();
+                let pp = pw_out.as_mut_ptr();
+                let mut i = 0;
+                while i < blocks {
+                    let va = vld2q_f32(ap.add(i * 2));
+                    let vb = vld2q_f32(bp.add(i * 2));
+                    let re = vfmaq_f32(vmulq_f32(vb.0, va.0), vb.1, va.1);
+                    let im = vfmsq_f32(vmulq_f32(vb.1, va.0), vb.0, va.1);
+                    let pw = vfmaq_f32(
+                        vfmaq_f32(vfmaq_f32(vmulq_f32(va.0, va.0), va.1, va.1), vb.0, vb.0),
+                        vb.1,
+                        vb.1,
+                    );
+                    vst1q_f32(rp.add(i), re);
+                    vst1q_f32(ip.add(i), im);
+                    vst1q_f32(pp.add(i), pw);
+                    i += 4;
+                }
+            }
+            blocks
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let done = 0;
+        for i in done..len {
+            let a = a_slice[i];
+            let b = b_slice[i];
+            re_out[i] = b.re * a.re + b.im * a.im;
+            im_out[i] = b.im * a.re - b.re * a.im;
+            pw_out[i] = a.re * a.re + a.im * a.im + b.re * b.re + b.im * b.im;
         }
     }
 
@@ -91,33 +127,106 @@ impl Acquisition {
     /// together. The sums run in double precision, so a loud burst leaves nothing behind.
     fn gate(&self, guards: [usize; 4], starts: [usize; 4]) -> [bool; 4] {
         let sum = |values: &[f32]| guards.map(|g| values[..g].iter().map(|&v| f64::from(v)).sum());
+        #[cfg_attr(target_arch = "aarch64", allow(unused_mut))]
         let mut re: [f64; 4] = sum(&self.re);
+        #[cfg_attr(target_arch = "aarch64", allow(unused_mut))]
         let mut im: [f64; 4] = sum(&self.im);
+        #[cfg_attr(target_arch = "aarch64", allow(unused_mut))]
         let mut power: [f64; 4] = sum(&self.power);
         let mut worth = [false; 4];
         let mut at = 0;
         let mut ends = starts;
         ends.sort_unstable();
-        for end in ends {
-            let mut near = [false; 4];
-            for from in at..end {
-                for k in 0..4 {
-                    let limit = GATE * power[k];
-                    near[k] |= 4.0 * (re[k] * re[k] + im[k] * im[k]) >= limit * limit;
-                }
-                for k in 0..4 {
-                    re[k] += f64::from(self.re[from + guards[k]]) - f64::from(self.re[from]);
-                    im[k] += f64::from(self.im[from + guards[k]]) - f64::from(self.im[from]);
-                    power[k] +=
-                        f64::from(self.power[from + guards[k]]) - f64::from(self.power[from]);
+        let max_end = ends[3];
+        let max_guard = guards[0].max(guards[1]).max(guards[2]).max(guards[3]);
+        assert!(
+            max_end + max_guard <= self.re.len()
+                && max_end + max_guard <= self.im.len()
+                && max_end + max_guard <= self.power.len()
+        );
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{
+                vaddq_f64, vcgeq_f64, vdupq_n_f64, vdupq_n_u64, vfmaq_f64, vgetq_lane_u64,
+                vld1q_f64, vmulq_f64, vorrq_u64, vsubq_f64,
+            };
+            unsafe {
+                let mut re01 = vld1q_f64(re.as_ptr());
+                let mut re23 = vld1q_f64(re.as_ptr().add(2));
+                let mut im01 = vld1q_f64(im.as_ptr());
+                let mut im23 = vld1q_f64(im.as_ptr().add(2));
+                let mut pw01 = vld1q_f64(power.as_ptr());
+                let mut pw23 = vld1q_f64(power.as_ptr().add(2));
+                let four = vdupq_n_f64(4.0);
+                let gate = vdupq_n_f64(GATE);
+                let rp = self.re.as_ptr();
+                let ip = self.im.as_ptr();
+                let pp = self.power.as_ptr();
+                let [g0, g1, g2, g3] = guards;
+                for end in ends {
+                    let mut near01 = vdupq_n_u64(0);
+                    let mut near23 = vdupq_n_u64(0);
+                    for from in at..end {
+                        let lim01 = vmulq_f64(gate, pw01);
+                        let lim23 = vmulq_f64(gate, pw23);
+                        let lhs01 = vmulq_f64(four, vfmaq_f64(vmulq_f64(re01, re01), im01, im01));
+                        let lhs23 = vmulq_f64(four, vfmaq_f64(vmulq_f64(re23, re23), im23, im23));
+                        near01 = vorrq_u64(near01, vcgeq_f64(lhs01, vmulq_f64(lim01, lim01)));
+                        near23 = vorrq_u64(near23, vcgeq_f64(lhs23, vmulq_f64(lim23, lim23)));
+
+                        let old_r = vdupq_n_f64(f64::from(*rp.add(from)));
+                        let old_i = vdupq_n_f64(f64::from(*ip.add(from)));
+                        let old_p = vdupq_n_f64(f64::from(*pp.add(from)));
+                        let nr01 = [f64::from(*rp.add(from + g0)), f64::from(*rp.add(from + g1))];
+                        let nr23 = [f64::from(*rp.add(from + g2)), f64::from(*rp.add(from + g3))];
+                        let ni01 = [f64::from(*ip.add(from + g0)), f64::from(*ip.add(from + g1))];
+                        let ni23 = [f64::from(*ip.add(from + g2)), f64::from(*ip.add(from + g3))];
+                        let np01 = [f64::from(*pp.add(from + g0)), f64::from(*pp.add(from + g1))];
+                        let np23 = [f64::from(*pp.add(from + g2)), f64::from(*pp.add(from + g3))];
+                        re01 = vaddq_f64(re01, vsubq_f64(vld1q_f64(nr01.as_ptr()), old_r));
+                        re23 = vaddq_f64(re23, vsubq_f64(vld1q_f64(nr23.as_ptr()), old_r));
+                        im01 = vaddq_f64(im01, vsubq_f64(vld1q_f64(ni01.as_ptr()), old_i));
+                        im23 = vaddq_f64(im23, vsubq_f64(vld1q_f64(ni23.as_ptr()), old_i));
+                        pw01 = vaddq_f64(pw01, vsubq_f64(vld1q_f64(np01.as_ptr()), old_p));
+                        pw23 = vaddq_f64(pw23, vsubq_f64(vld1q_f64(np23.as_ptr()), old_p));
+                    }
+                    let near = [
+                        vgetq_lane_u64::<0>(near01) != 0,
+                        vgetq_lane_u64::<1>(near01) != 0,
+                        vgetq_lane_u64::<0>(near23) != 0,
+                        vgetq_lane_u64::<1>(near23) != 0,
+                    ];
+                    for k in 0..4 {
+                        worth[k] |= near[k] && starts[k] >= end;
+                    }
+                    at = at.max(end);
                 }
             }
-            for k in 0..4 {
-                worth[k] |= near[k] && starts[k] >= end;
-            }
-            at = at.max(end);
+            worth
         }
-        worth
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            for end in ends {
+                let mut near = [false; 4];
+                for from in at..end {
+                    for k in 0..4 {
+                        let limit = GATE * power[k];
+                        near[k] |= 4.0 * (re[k] * re[k] + im[k] * im[k]) >= limit * limit;
+                    }
+                    for k in 0..4 {
+                        re[k] += f64::from(self.re[from + guards[k]]) - f64::from(self.re[from]);
+                        im[k] += f64::from(self.im[from + guards[k]]) - f64::from(self.im[from]);
+                        power[k] +=
+                            f64::from(self.power[from + guards[k]]) - f64::from(self.power[from]);
+                    }
+                }
+                for k in 0..4 {
+                    worth[k] |= near[k] && starts[k] >= end;
+                }
+                at = at.max(end);
+            }
+            worth
+        }
     }
 
     /// Takes the best start of one guard interval whose next three symbols agree.
@@ -137,6 +246,10 @@ impl Acquisition {
                 re += f64::from(self.re[new]) - f64::from(self.re[old]);
                 im += f64::from(self.im[new]) - f64::from(self.im[old]);
                 power += f64::from(self.power[new]) - f64::from(self.power[old]);
+            }
+            let floor = GATE * power;
+            if 4.0 * (re * re + im * im) < floor * floor {
+                continue;
             }
             let sum = Complex::new(re as f32, im as f32);
             let quality = metric(sum, power as f32);

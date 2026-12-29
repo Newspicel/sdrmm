@@ -1,6 +1,7 @@
 use std::arch::aarch64::{
-    float32x4_t, float32x4x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vfmaq_laneq_f32,
-    vfmaq_n_f32, vld1q_f32, vld1q_f32_x4, vpaddq_f32, vrev64q_f32, vst1q_f32, vst1q_f32_x4,
+    float32x4_t, float32x4x2_t, float32x4x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32,
+    vfmaq_laneq_f32, vfmaq_n_f32, vld1q_f32, vld1q_f32_x4, vpaddq_f32, vrev64q_f32, vst1q_f32,
+    vst1q_f32_x4, vst2q_f32,
 };
 
 use num_complex::Complex;
@@ -309,6 +310,124 @@ unsafe fn real_sliding_row(sums: &mut [Block; SETS], base: *const f32, taps: &[f
             w2 = unsafe { slid(w2, base, at + 14) };
         }
         sums[2] = add_product(sums[2], w2, tap);
+    }
+}
+
+pub(crate) fn real_to_complex_blocks(
+    floats: &[f32],
+    rows: &[(usize, std::ops::Range<usize>)],
+    taps_re: &[f32],
+    taps_im: &[f32],
+    reach: usize,
+    out: &mut [Complex<f32>],
+) {
+    let whole = out.len() & !15;
+    let (full, tail) = out.split_at_mut(whole);
+    unsafe {
+        if whole > 0 {
+            assert!(whole - 16 + reach <= floats.len());
+            let base = floats.as_ptr();
+            for (index, chunk) in full.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                real_to_complex_block(
+                    base.add(index * 16),
+                    rows,
+                    taps_re,
+                    taps_im,
+                    chunk.as_mut_ptr().cast(),
+                );
+            }
+        }
+        if !tail.is_empty() {
+            assert!(whole + reach <= floats.len());
+            let mut scratch = [Complex::new(0.0, 0.0); 16];
+            real_to_complex_block(
+                floats.as_ptr().add(whole),
+                rows,
+                taps_re,
+                taps_im,
+                scratch.as_mut_ptr().cast(),
+            );
+            tail.copy_from_slice(&scratch[..tail.len()]);
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn real_to_complex_block(
+    base: *const f32,
+    rows: &[(usize, std::ops::Range<usize>)],
+    taps_re: &[f32],
+    taps_im: &[f32],
+    dst: *mut f32,
+) {
+    let mut re0 = zero();
+    let mut re1 = zero();
+    let mut im0 = zero();
+    let mut im1 = zero();
+    for (offset, range) in rows {
+        unsafe {
+            real_to_complex_row(
+                &mut re0,
+                &mut re1,
+                &mut im0,
+                &mut im1,
+                base.add(*offset),
+                &taps_re[range.clone()],
+                &taps_im[range.clone()],
+            );
+        }
+    }
+    let re = add(re0, re1);
+    let im = add(im0, im1);
+    unsafe {
+        vst2q_f32(dst, float32x4x2_t(re[0], im[0]));
+        vst2q_f32(dst.add(8), float32x4x2_t(re[1], im[1]));
+        vst2q_f32(dst.add(16), float32x4x2_t(re[2], im[2]));
+        vst2q_f32(dst.add(24), float32x4x2_t(re[3], im[3]));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn real_to_complex_row(
+    re0: &mut Block,
+    re1: &mut Block,
+    im0: &mut Block,
+    im1: &mut Block,
+    base: *const f32,
+    taps_re: &[f32],
+    taps_im: &[f32],
+) {
+    let (re_quads, re_rest) = taps_re.as_chunks::<4>();
+    let (im_quads, im_rest) = taps_im.as_chunks::<4>();
+    for (index, (rq, iq)) in re_quads.iter().zip(im_quads).enumerate() {
+        let at = 4 * index;
+        let tr = load(rq);
+        let ti = load(iq);
+        let s0 = unsafe { load_block(base, at) };
+        *re0 = add_product_lane::<0>(*re0, s0, tr);
+        *im0 = add_product_lane::<0>(*im0, s0, ti);
+        let s1 = unsafe { load_block(base, at + 1) };
+        *re1 = add_product_lane::<1>(*re1, s1, tr);
+        *im1 = add_product_lane::<1>(*im1, s1, ti);
+        let s2 = unsafe { load_block(base, at + 2) };
+        *re0 = add_product_lane::<2>(*re0, s2, tr);
+        *im0 = add_product_lane::<2>(*im0, s2, ti);
+        let s3 = unsafe { load_block(base, at + 3) };
+        *re1 = add_product_lane::<3>(*re1, s3, tr);
+        *im1 = add_product_lane::<3>(*im1, s3, ti);
+    }
+    let at = 4 * re_quads.len();
+    for (k, (&tr, &ti)) in re_rest.iter().zip(im_rest).enumerate() {
+        let s = unsafe { load_block(base, at + k) };
+        if k & 1 == 0 {
+            *re0 = add_product(*re0, s, tr);
+            *im0 = add_product(*im0, s, ti);
+        } else {
+            *re1 = add_product(*re1, s, tr);
+            *im1 = add_product(*im1, s, ti);
+        }
     }
 }
 

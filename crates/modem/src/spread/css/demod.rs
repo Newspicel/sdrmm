@@ -104,6 +104,7 @@ impl CssDemod {
         );
         let start = self.position(origin, symbol);
         self.observe(iq, start);
+        self.map_symbol_energies();
         out.copy_from_slice(&self.symbol_energies);
     }
 
@@ -195,6 +196,7 @@ impl CssDemod {
         out.reserve(symbols * self.params.bits_per_symbol());
         for symbol in 0..symbols {
             let _ = self.decide(iq, origin, symbol);
+            self.map_symbol_energies();
             energy_llrs(&self.symbol_energies, noise_var, &mut self.symbol_llrs);
             out.extend_from_slice(&self.symbol_llrs);
         }

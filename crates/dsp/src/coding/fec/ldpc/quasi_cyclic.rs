@@ -124,6 +124,8 @@ pub struct QuasiCyclic {
     kernel: Kernel,
     correction: Correction,
     stride: usize,
+    messages_clear: bool,
+    last_failed_layer: usize,
     totals: Vec<i16>,
     messages: Vec<i16>,
     gathered: Vec<i16>,
@@ -149,6 +151,8 @@ impl QuasiCyclic {
             kernel: Kernel::detect(),
             correction: Correction::default(),
             stride,
+            messages_clear: true,
+            last_failed_layer: 0,
             layout,
         }
     }
@@ -171,6 +175,8 @@ impl QuasiCyclic {
         self.gathered.resize(layout.degree * self.stride, 0);
         self.parity.resize(self.stride, 0);
         self.totals.resize(layout.variables, 0);
+        self.messages_clear = true;
+        self.last_failed_layer = 0;
         self.layout = Arc::clone(layout);
     }
 
@@ -190,7 +196,8 @@ impl QuasiCyclic {
         for (bit, &llr) in llrs.iter().enumerate() {
             self.totals[place(bit)] = quantize(llr, scale);
         }
-        self.messages.fill(0);
+        self.messages_clear = true;
+        self.last_failed_layer = 0;
     }
 
     /// Starts a new word whose first `information` bits sit linearly and whose parity bits are
@@ -201,25 +208,9 @@ impl QuasiCyclic {
         quantize_slice(&llrs[..information], scale, &mut self.totals[..information]);
         let parity_llrs = &llrs[information..];
         let parity_totals = &mut self.totals[information..];
-        let mut buf = [0i16; 256];
-        let mut cursor = 0;
-        for lane in 0..group {
-            let mut layer = 0;
-            while layer < layers {
-                let chunk = (layers - layer).min(buf.len());
-                quantize_slice(
-                    &parity_llrs[cursor..cursor + chunk],
-                    scale,
-                    &mut buf[..chunk],
-                );
-                for (offset, &value) in buf[..chunk].iter().enumerate() {
-                    parity_totals[(layer + offset) * group + lane] = value;
-                }
-                cursor += chunk;
-                layer += chunk;
-            }
-        }
-        self.messages.fill(0);
+        transpose_quantize(parity_llrs, scale, group, layers, parity_totals);
+        self.messages_clear = true;
+        self.last_failed_layer = 0;
     }
 
     /// The fixed-point scale for `llrs`, with the correction set to match it.
@@ -250,27 +241,32 @@ impl QuasiCyclic {
 
     /// Whether every check holds on the signs of the totals, at a fraction of a sweep's cost.
     fn hard_decisions_check(&mut self) -> bool {
+        let layers = self.layout.layers();
+        if layers == 0 {
+            return true;
+        }
         let size = self.layout.size;
-        let (row, parity) = (&mut self.gathered[..self.stride], &mut self.parity);
-        (0..self.layout.layers()).all(|layer| {
-            parity.fill(0);
-            for &circulant in self.layout.layer(layer) {
-                gather(&self.totals, circulant, size, row);
-                for (check, &total) in parity.iter_mut().zip(row.iter()) {
-                    *check ^= total;
-                }
+        let start = self.last_failed_layer % layers;
+        let parity = &mut self.parity[..size];
+        for step in 0..layers {
+            let layer = (start + step) % layers;
+            if !layer_checks(&self.totals, self.layout.layer(layer), size, parity) {
+                self.last_failed_layer = layer;
+                return false;
             }
-            parity[..size].iter().all(|&check| check >= 0)
-        })
+        }
+        true
     }
 
     fn sweep(&mut self) {
+        let first_sweep = self.messages_clear;
+        self.messages_clear = false;
         for layer in 0..self.layout.layers() {
-            self.update(layer);
+            self.update(layer, first_sweep);
         }
     }
 
-    fn update(&mut self, layer: usize) {
+    fn update(&mut self, layer: usize, first_sweep: bool) {
         let stride = self.stride;
         let size = self.layout.size;
         let circulants = self.layout.layer(layer);
@@ -288,6 +284,7 @@ impl QuasiCyclic {
             self.correction,
             &mut self.gathered[..rows],
             messages,
+            first_sweep,
         );
         for ((circulant, delta), message) in circulants
             .iter()
@@ -547,6 +544,17 @@ fn accumulate(target: &mut [i16], delta: &[i16]) {
         unsafe {
             let tp = target.as_mut_ptr();
             let dp = delta.as_ptr();
+            while done + 32 <= len {
+                let s0 = vqaddq_s16(vld1q_s16(tp.add(done)), vld1q_s16(dp.add(done)));
+                let s1 = vqaddq_s16(vld1q_s16(tp.add(done + 8)), vld1q_s16(dp.add(done + 8)));
+                let s2 = vqaddq_s16(vld1q_s16(tp.add(done + 16)), vld1q_s16(dp.add(done + 16)));
+                let s3 = vqaddq_s16(vld1q_s16(tp.add(done + 24)), vld1q_s16(dp.add(done + 24)));
+                vst1q_s16(tp.add(done), s0);
+                vst1q_s16(tp.add(done + 8), s1);
+                vst1q_s16(tp.add(done + 16), s2);
+                vst1q_s16(tp.add(done + 24), s3);
+                done += 32;
+            }
             while done + 8 <= len {
                 let sum = vqaddq_s16(vld1q_s16(tp.add(done)), vld1q_s16(dp.add(done)));
                 vst1q_s16(tp.add(done), sum);
@@ -565,5 +573,218 @@ fn accumulate(target: &mut [i16], delta: &[i16]) {
     let done = 0;
     for (total, &change) in target[done..len].iter_mut().zip(&delta[done..len]) {
         *total = total.saturating_add(change);
+    }
+}
+
+fn layer_checks(totals: &[i16], circulants: &[Circulant], size: usize, parity: &mut [i16]) -> bool {
+    let Some((first, rest)) = circulants.split_first() else {
+        return true;
+    };
+    let split0 = size - first.shift;
+    let src0 = &totals[first.base..first.base + size];
+    if first.open {
+        parity[..split0].fill(0);
+    } else {
+        parity[..split0].copy_from_slice(&src0[first.shift..]);
+    }
+    parity[split0..size].copy_from_slice(&src0[..first.shift]);
+    for &circulant in rest {
+        let split = size - circulant.shift;
+        let source = &totals[circulant.base..circulant.base + size];
+        if !circulant.open {
+            xor_into(&mut parity[..split], &source[circulant.shift..]);
+        }
+        xor_into(&mut parity[split..size], &source[..circulant.shift]);
+    }
+    all_non_negative(parity)
+}
+
+fn xor_into(dst: &mut [i16], src: &[i16]) {
+    let len = dst.len().min(src.len());
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{veorq_s16, vld1q_s16, vst1q_s16};
+        let mut done = 0;
+        unsafe {
+            let dp = dst.as_mut_ptr();
+            let sp = src.as_ptr();
+            while done + 32 <= len {
+                vst1q_s16(
+                    dp.add(done),
+                    veorq_s16(vld1q_s16(dp.add(done)), vld1q_s16(sp.add(done))),
+                );
+                vst1q_s16(
+                    dp.add(done + 8),
+                    veorq_s16(vld1q_s16(dp.add(done + 8)), vld1q_s16(sp.add(done + 8))),
+                );
+                vst1q_s16(
+                    dp.add(done + 16),
+                    veorq_s16(vld1q_s16(dp.add(done + 16)), vld1q_s16(sp.add(done + 16))),
+                );
+                vst1q_s16(
+                    dp.add(done + 24),
+                    veorq_s16(vld1q_s16(dp.add(done + 24)), vld1q_s16(sp.add(done + 24))),
+                );
+                done += 32;
+            }
+            while done + 8 <= len {
+                vst1q_s16(
+                    dp.add(done),
+                    veorq_s16(vld1q_s16(dp.add(done)), vld1q_s16(sp.add(done))),
+                );
+                done += 8;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    for (d, &s) in dst[done..len].iter_mut().zip(&src[done..len]) {
+        *d ^= s;
+    }
+}
+
+fn all_non_negative(values: &[i16]) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use std::arch::aarch64::{vdupq_n_s16, vld1q_s16, vminvq_s16, vorrq_s16};
+        let mut done = 0;
+        let len = values.len();
+        unsafe {
+            let mut acc0 = vdupq_n_s16(0);
+            let mut acc1 = vdupq_n_s16(0);
+            let sp = values.as_ptr();
+            while done + 16 <= len {
+                acc0 = vorrq_s16(acc0, vld1q_s16(sp.add(done)));
+                acc1 = vorrq_s16(acc1, vld1q_s16(sp.add(done + 8)));
+                done += 16;
+            }
+            while done + 8 <= len {
+                acc0 = vorrq_s16(acc0, vld1q_s16(sp.add(done)));
+                done += 8;
+            }
+            if vminvq_s16(vorrq_s16(acc0, acc1)) < 0 {
+                return false;
+            }
+        }
+        done
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0;
+    values[done..].iter().all(|&v| v >= 0)
+}
+
+fn transpose_quantize(
+    parity_llrs: &[f32],
+    scale: f32,
+    group: usize,
+    layers: usize,
+    parity_totals: &mut [i16],
+) {
+    let mut tile = [[0i16; 8]; 8];
+    let mut lane = 0;
+    while lane + 8 <= group {
+        let mut layer = 0;
+        while layer + 8 <= layers {
+            for (r, row) in tile.iter_mut().enumerate() {
+                let start = (lane + r) * layers + layer;
+                quantize_slice(&parity_llrs[start..start + 8], scale, row);
+            }
+            store_transposed_8x8(&tile, parity_totals, layer, lane, group);
+            layer += 8;
+        }
+        if layer < layers {
+            let rem = layers - layer;
+            for (r, row) in tile.iter_mut().enumerate() {
+                let start = (lane + r) * layers + layer;
+                quantize_slice(&parity_llrs[start..start + rem], scale, &mut row[..rem]);
+                for (c, &value) in row[..rem].iter().enumerate() {
+                    parity_totals[(layer + c) * group + lane + r] = value;
+                }
+            }
+        }
+        lane += 8;
+    }
+    let mut buf = [0i16; 256];
+    for lane in lane..group {
+        let mut layer = 0;
+        while layer < layers {
+            let chunk = (layers - layer).min(buf.len());
+            let start = lane * layers + layer;
+            quantize_slice(&parity_llrs[start..start + chunk], scale, &mut buf[..chunk]);
+            for (offset, &value) in buf[..chunk].iter().enumerate() {
+                parity_totals[(layer + offset) * group + lane] = value;
+            }
+            layer += chunk;
+        }
+    }
+}
+
+#[inline(always)]
+fn store_transposed_8x8(
+    tile: &[[i16; 8]; 8],
+    dst: &mut [i16],
+    layer: usize,
+    lane: usize,
+    group: usize,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vld1q_s16, vreinterpretq_s16_s64, vreinterpretq_s32_s16, vreinterpretq_s64_s32,
+            vst1q_s16, vtrn1q_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s16, vtrn2q_s32, vtrn2q_s64,
+        };
+        unsafe {
+            let r0 = vld1q_s16(tile[0].as_ptr());
+            let r1 = vld1q_s16(tile[1].as_ptr());
+            let r2 = vld1q_s16(tile[2].as_ptr());
+            let r3 = vld1q_s16(tile[3].as_ptr());
+            let r4 = vld1q_s16(tile[4].as_ptr());
+            let r5 = vld1q_s16(tile[5].as_ptr());
+            let r6 = vld1q_s16(tile[6].as_ptr());
+            let r7 = vld1q_s16(tile[7].as_ptr());
+
+            let a0 = vreinterpretq_s32_s16(vtrn1q_s16(r0, r1));
+            let a1 = vreinterpretq_s32_s16(vtrn2q_s16(r0, r1));
+            let a2 = vreinterpretq_s32_s16(vtrn1q_s16(r2, r3));
+            let a3 = vreinterpretq_s32_s16(vtrn2q_s16(r2, r3));
+            let a4 = vreinterpretq_s32_s16(vtrn1q_s16(r4, r5));
+            let a5 = vreinterpretq_s32_s16(vtrn2q_s16(r4, r5));
+            let a6 = vreinterpretq_s32_s16(vtrn1q_s16(r6, r7));
+            let a7 = vreinterpretq_s32_s16(vtrn2q_s16(r6, r7));
+
+            let b0 = vreinterpretq_s64_s32(vtrn1q_s32(a0, a2));
+            let b1 = vreinterpretq_s64_s32(vtrn1q_s32(a1, a3));
+            let b2 = vreinterpretq_s64_s32(vtrn2q_s32(a0, a2));
+            let b3 = vreinterpretq_s64_s32(vtrn2q_s32(a1, a3));
+            let b4 = vreinterpretq_s64_s32(vtrn1q_s32(a4, a6));
+            let b5 = vreinterpretq_s64_s32(vtrn1q_s32(a5, a7));
+            let b6 = vreinterpretq_s64_s32(vtrn2q_s32(a4, a6));
+            let b7 = vreinterpretq_s64_s32(vtrn2q_s32(a5, a7));
+
+            let cols = [
+                vreinterpretq_s16_s64(vtrn1q_s64(b0, b4)),
+                vreinterpretq_s16_s64(vtrn1q_s64(b1, b5)),
+                vreinterpretq_s16_s64(vtrn1q_s64(b2, b6)),
+                vreinterpretq_s16_s64(vtrn1q_s64(b3, b7)),
+                vreinterpretq_s16_s64(vtrn2q_s64(b0, b4)),
+                vreinterpretq_s16_s64(vtrn2q_s64(b1, b5)),
+                vreinterpretq_s16_s64(vtrn2q_s64(b2, b6)),
+                vreinterpretq_s16_s64(vtrn2q_s64(b3, b7)),
+            ];
+            let dp = dst.as_mut_ptr();
+            for (c, &col) in cols.iter().enumerate() {
+                vst1q_s16(dp.add((layer + c) * group + lane), col);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for c in 0..8 {
+            let row = &mut dst[(layer + c) * group + lane..(layer + c) * group + lane + 8];
+            for r in 0..8 {
+                row[r] = tile[r][c];
+            }
+        }
     }
 }

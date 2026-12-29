@@ -413,6 +413,81 @@ impl SymbolSync {
         on_sample: &mut impl FnMut(T, bool) -> Option<f64>,
     ) {
         let total = split + input.len();
+        if self.decisions.is_none() {
+            const SYMMETRY_DOT: f64 =
+                -(1.0 - SYMMETRY_TOLERANCE) / (2.0 * (1.0 + SYMMETRY_TOLERANCE));
+            let mut pos = self.pos;
+            let mut frac = self.frac;
+            let mut sps = self.sps;
+            let mut free_run_sps = self.free_run_sps;
+            let mut step = self.step;
+            let mut prev_symbol = self.prev_symbol;
+            let mut mid = self.mid;
+            let min_sps = self.min_sps;
+            let max_sps = self.max_sps;
+            let alpha_sps = self.alpha_sps;
+            let beta_sps = self.beta_sps;
+            while pos + 3 <= total {
+                let idx = pos - split;
+                let y = T::interpolate(&input[idx - 1..idx + 3], frac as f32);
+                let yq = y.iq();
+                let err = if let Some(err) = on_sample(y, true) {
+                    Some(err)
+                } else {
+                    let before = prev_symbol.norm_sqr();
+                    let after = yq.norm_sqr();
+                    if before <= 0.0 || after <= 0.0 {
+                        step = free_run_sps;
+                        None
+                    } else {
+                        let dot = f64::from(prev_symbol.re * yq.re + prev_symbol.im * yq.im);
+                        let power = f64::from(before) + f64::from(after);
+                        if dot <= SYMMETRY_DOT * power {
+                            let raw = ((yq - prev_symbol) * mid.conj()).re;
+                            Some(f64::from(raw) * (INV_TAU / (0.5 * power)))
+                        } else {
+                            step = sps;
+                            None
+                        }
+                    }
+                };
+                if let Some(err) = err {
+                    if err.is_finite() {
+                        let err = err.clamp(-0.5, 0.5);
+                        sps = (sps - beta_sps * err).clamp(min_sps, max_sps);
+                        free_run_sps += (sps - free_run_sps) * INV_FREE_RUN_MEMORY;
+                        step = sps - alpha_sps * err;
+                    } else {
+                        step = free_run_sps;
+                    }
+                }
+                prev_symbol = yq;
+                frac += 0.5 * step;
+                let whole = frac as usize;
+                frac -= whole as f64;
+                pos += whole;
+                if pos + 3 > total {
+                    self.at_symbol = false;
+                    break;
+                }
+                let idx = pos - split;
+                let m = T::interpolate(&input[idx - 1..idx + 3], frac as f32);
+                mid = m.iq();
+                let _ = on_sample(m, false);
+                frac += 0.5 * step;
+                let whole = frac as usize;
+                frac -= whole as f64;
+                pos += whole;
+            }
+            self.pos = pos;
+            self.frac = frac;
+            self.sps = sps;
+            self.free_run_sps = free_run_sps;
+            self.step = step;
+            self.prev_symbol = prev_symbol;
+            self.mid = mid;
+            return;
+        }
         while self.pos + 3 <= total {
             let y = self.interpolate_input(input, split);
             if let Some(err) = on_sample(y, true) {
@@ -487,19 +562,21 @@ impl SymbolSync {
             self.step = self.free_run_sps;
             return;
         }
-        let Some(centre) = self.transition(symbol) else {
+        let Some(centre) = self.transition(symbol, before, after) else {
             self.step = self.sps;
             return;
         };
         let raw = ((symbol - self.prev_symbol) * (self.mid - centre).conj()).re;
-        self.steer(f64::from(raw) * (INV_TAU / f64::from(f32::midpoint(before, after))));
+        let power = f64::from(before) + f64::from(after);
+        self.steer(f64::from(raw) * (INV_TAU / (0.5 * power)));
     }
 
-    fn transition(&self, symbol: Complex<f32>) -> Option<Complex<f32>> {
-        let sum = f64::from((symbol + self.prev_symbol).norm_sqr());
-        let diff = f64::from((symbol - self.prev_symbol).norm_sqr());
+    fn transition(&self, symbol: Complex<f32>, before: f32, after: f32) -> Option<Complex<f32>> {
+        const SYMMETRY_DOT: f64 = -(1.0 - SYMMETRY_TOLERANCE) / (2.0 * (1.0 + SYMMETRY_TOLERANCE));
         if !self.decisions.as_ref().is_some_and(Decisions::acquiring) {
-            return (sum <= SYMMETRY_TOLERANCE * diff).then_some(ZERO);
+            let dot = f64::from(self.prev_symbol.re * symbol.re + self.prev_symbol.im * symbol.im);
+            let power = f64::from(before) + f64::from(after);
+            return (dot <= SYMMETRY_DOT * power).then_some(ZERO);
         }
         let crossing = (symbol * self.prev_symbol.conj()).re < 0.0;
         crossing.then(|| (symbol + self.prev_symbol) * 0.5)
