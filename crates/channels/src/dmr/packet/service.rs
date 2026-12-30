@@ -30,6 +30,8 @@ const LAST_DIGIT: u8 = 11;
 /// What `AnyTone` radios put ahead of a text by the DMR standard.
 pub(crate) const STANDARD_LINE_BREAK: [u8; 4] = [0, b'\r', 0, b'\n'];
 
+const ANYTONE_COMMAND: &[u8] = b"QX CMD ";
+
 /// What the octets of a packet turn out to say.
 pub(crate) enum Content {
     Registration {
@@ -42,6 +44,8 @@ pub(crate) enum Content {
     Text {
         text: String,
     },
+    /// What `AnyTone` radios ask each other for over the text service, and the answers.
+    Command(String),
     /// A message that is all in its name.
     Notice(&'static str),
     /// Encrypted, with no key for it.
@@ -81,6 +85,10 @@ impl Content {
             Self::Text { text } => {
                 frame.opcode = Some("text message".to_owned());
                 frame.text = Some(text.clone());
+            }
+            Self::Command(command) => {
+                frame.opcode = Some("AnyTone command".to_owned());
+                frame.text = Some(command.clone());
             }
             Self::Notice(name) => frame.opcode = Some((*name).to_owned()),
             Self::Locked(octets) => {
@@ -175,7 +183,7 @@ fn datagram(source_port: u16, destination_port: u16, body: &[u8]) -> Content {
     } else if ports.contains(&PORT_LRRP) {
         from_lrrp(body)
     } else if ports.contains(&PORT_TEXT) {
-        text(from_standard_text(body))
+        from_standard_text(body)
     } else if ports.contains(&PORT_HYTERA_TEXT) {
         from_hytera_text(body)
     } else if ports.contains(&PORT_VERTEX_TEXT) {
@@ -246,8 +254,11 @@ fn from_tms(body: &[u8]) -> Option<Content> {
 
 /// A text by the DMR standard, which is big endian; `AnyTone` radios send its letters low octet
 /// first after a big endian line break.
-fn from_standard_text(body: &[u8]) -> Option<String> {
+fn from_standard_text(body: &[u8]) -> Option<Content> {
     let body = body.strip_prefix(&STANDARD_LINE_BREAK).unwrap_or(body);
+    if body.starts_with(ANYTONE_COMMAND) {
+        return eight_bit(body).map(Content::Command);
+    }
     let blank = |octet: usize| {
         body.as_chunks::<2>()
             .0
@@ -255,7 +266,7 @@ fn from_standard_text(body: &[u8]) -> Option<String> {
             .filter(|unit| unit[octet] == 0 && unit[1 - octet] != 0)
             .count()
     };
-    utf16(body, blank(0) >= blank(1))
+    text(utf16(body, blank(0) >= blank(1)))
 }
 
 /// Hytera's text service between radios and a dispatcher: a frame around a request number, two

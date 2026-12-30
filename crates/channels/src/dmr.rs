@@ -1570,12 +1570,17 @@ fn decode_vendor_csbk(frame: &mut DvFrame, fid: u8, opcode: u8, payload: &[bool]
         (0x10, 33 | 34) => decode_capacity_max_update(frame, opcode, payload),
         (0x10, CSBK_CALL_ALERT | CSBK_CALL_ALERT_ACK | CSBK_RADIO_CHECK) => {
             let (first, second) = (field_msb(payload, 32, 24), field_msb(payload, 56, 24));
-            let answer = opcode == CSBK_RADIO_CHECK && !payload[16];
-            let (destination, source) = if answer {
+            let answer = payload[24];
+            let check = opcode == CSBK_RADIO_CHECK;
+            let sender_first = check && !answer && !payload[16];
+            let (destination, source) = if sender_first {
                 (second, first)
             } else {
                 (first, second)
             };
+            if check && answer {
+                frame.opcode = Some("radio check acknowledge".to_owned());
+            }
             frame.group_call = Some(false);
             frame.destination = Some(destination);
             frame.source = Some(source);

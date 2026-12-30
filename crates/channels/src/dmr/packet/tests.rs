@@ -313,6 +313,23 @@ fn a_standard_text_from_an_anytone_is_read() {
 }
 
 #[test]
+fn a_command_from_an_anytone_is_told_from_a_text() {
+    for (body, said) in [
+        ("000d000a515820434d442030303400", "QX CMD 004"),
+        (
+            "000d000a515820434d44203030390a4e6f2047505320506f736974696f6e00",
+            "QX CMD 009\nNo GPS Position",
+        ),
+    ] {
+        let packet = datagram_of(5016, 5016, &bytes(body));
+        let Content::Command(command) = content_of(SAP_IP_PACKET_DATA, packet) else {
+            panic!("not read as a command")
+        };
+        assert_eq!(command, said);
+    }
+}
+
+#[test]
 fn a_standard_text_is_read_big_endian() {
     for (body, said) in [
         ("00480069", "Hi"),

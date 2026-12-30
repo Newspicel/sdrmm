@@ -26,7 +26,6 @@ const TYPE_ID: &str = "dmr_data";
 const BURSTS_PER_S: f64 = 1.0 / 0.06;
 /// Announcements ahead of a message, long enough for a scanning or sleeping radio to stop on it.
 const PREAMBLES: usize = 8;
-const REQUEST: u8 = 0x80;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,13 +123,8 @@ impl DmrMessage {
             to,
             from: station.my_id,
         };
-        let signalling = |opcode, request| {
-            vec![csbk_burst(
-                route.color_code,
-                [opcode, MOTOROLA, request, 0],
-                [route.to, route.from],
-            )]
-        };
+        let signalling =
+            |opcode, ids| vec![csbk_burst(route.color_code, [opcode, MOTOROLA, 0, 0], ids)];
         let message = match self.kind {
             DmrMessageKind::Text => text_bursts(
                 route,
@@ -143,8 +137,8 @@ impl DmrMessage {
                 secret,
                 mi,
             ),
-            DmrMessageKind::CallAlert => signalling(CSBK_CALL_ALERT, 0),
-            DmrMessageKind::RadioCheck => signalling(CSBK_RADIO_CHECK, REQUEST),
+            DmrMessageKind::CallAlert => signalling(CSBK_CALL_ALERT, [route.to, route.from]),
+            DmrMessageKind::RadioCheck => signalling(CSBK_RADIO_CHECK, [route.from, route.to]),
         };
         let data = u8::from(self.kind == DmrMessageKind::Text) << 7;
         let what = data | u8::from(route.group) << 6;

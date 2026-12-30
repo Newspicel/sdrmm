@@ -1374,6 +1374,25 @@ fn vendor_dispatch_decodes_connect_plus_and_capacity_plus_fields() {
     assert_eq!(frame.rest_channel, Some(7));
 }
 
+/// The bits an `AnyTone` AT-D890UV sent, asking radio 7001 and answering it.
+#[test]
+fn a_radio_check_and_its_answer_name_who_sent_them() {
+    let ids = [(32, 24, 1498), (56, 24, 7001)];
+    let request = control_frame(0x10, CSBK_RADIO_CHECK, &ids);
+    assert_eq!(request.opcode.as_deref(), Some("radio check"));
+    assert_eq!(
+        (request.source, request.destination),
+        (Some(1498), Some(7001))
+    );
+    let ids = [(24, 1, 1), (32, 24, 7001), (56, 24, 1498)];
+    let answer = control_frame(0x10, CSBK_RADIO_CHECK, &ids);
+    assert_eq!(answer.opcode.as_deref(), Some("radio check acknowledge"));
+    assert_eq!(
+        (answer.source, answer.destination),
+        (Some(1498), Some(7001))
+    );
+}
+
 #[test]
 fn decodes_gps_info_link_control() {
     let mut decoder = Decoder::new(DmrParams::default());
