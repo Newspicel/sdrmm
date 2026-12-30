@@ -290,7 +290,8 @@ const UTF_16: u64 = 3;
 pub(crate) const MAX_ALIAS: usize = 31;
 const MAX_WIDE_ALIAS: usize = 13;
 
-/// The link controls that spell `alias`, or `None` when it does not fit.
+/// The link controls that spell `alias`, or `None` when it does not fit. Even a short one takes
+/// all of them: an `AnyTone` AT-D890UV shows no alias before it has every block.
 pub(crate) fn alias_link_controls(alias: &str) -> Option<Vec<Vec<bool>>> {
     let units: Vec<u16> = alias.encode_utf16().collect();
     let (format, width, most) = if alias.is_ascii() {
@@ -305,8 +306,7 @@ pub(crate) fn alias_link_controls(alias: &str) -> Option<Vec<Vec<bool>>> {
     body.extend(bits(units.len() as u64, 5));
     body.resize(ALIAS_HEAD_BITS + usize::from(format != SEVEN_BIT), false);
     body.extend(units.iter().flat_map(|&unit| bits(u64::from(unit), width)));
-    let blocks = body.len().div_ceil(ALIAS_BLOCK_BITS).min(ALIAS_BLOCKS);
-    body.resize(blocks * ALIAS_BLOCK_BITS, false);
+    body.resize(ALIAS_BLOCKS * ALIAS_BLOCK_BITS, false);
     Some(
         (ALIAS_FLCO..)
             .zip(body.chunks(ALIAS_BLOCK_BITS))
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn an_alias_takes_only_what_its_blocks_hold() {
-        assert_eq!(alias_link_controls("DL1ABC").map(|lcs| lcs.len()), Some(1));
+        assert_eq!(alias_link_controls("DL1ABC").map(|lcs| lcs.len()), Some(4));
         let longest = "x".repeat(MAX_ALIAS);
         assert_eq!(alias_link_controls(&longest).map(|lcs| lcs.len()), Some(4));
         assert!(alias_link_controls(&"x".repeat(MAX_ALIAS + 1)).is_none());
