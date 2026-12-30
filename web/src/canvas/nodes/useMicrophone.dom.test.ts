@@ -69,16 +69,25 @@ describe("useMicrophone", () => {
     expect(hook.current.keyed).toBe(false);
   });
 
-  it("opens push to talk on the key and closes it when the key lifts", async () => {
+  it("keeps push to talk open and sends only while the key is down", async () => {
     const opened = opens();
-    const { hook } = await microphone(options("push_to_talk"));
-    expect(opened).toHaveLength(0);
+    const { hook, send } = await microphone(options("push_to_talk"));
+    const speak = () => opened[0]?.frame(new Float32Array(960), 0.5);
+    expect(hook.current).toMatchObject({ keyed: false, live: false });
+    speak();
+    expect(send).not.toHaveBeenCalled();
     await update(() => hook.current.key());
-    expect(opened).toHaveLength(1);
+    speak();
+    expect(send).toHaveBeenCalledOnce();
     expect(hook.current).toMatchObject({ keyed: true, live: true });
     await update(() => hook.current.unkey());
-    expect(opened[0]?.stop).toHaveBeenCalledOnce();
+    speak();
+    expect(send).toHaveBeenCalledOnce();
     expect(hook.current).toMatchObject({ keyed: false, live: false });
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.stop).not.toHaveBeenCalled();
+    await hook.rerender(options("push_to_talk", { heard: false }));
+    expect(opened[0]?.stop).toHaveBeenCalledOnce();
   });
 
   it("lets go when the window loses focus, unless latched", async () => {
@@ -99,17 +108,19 @@ describe("useMicrophone", () => {
     await hook.rerender(options("push_to_talk", { heard: false }));
     await hook.rerender(options("push_to_talk"));
     expect(hook.current).toMatchObject({ keyed: false, latched: false, live: false });
-    expect(opened).toHaveLength(1);
+    expect(opened).toHaveLength(2);
   });
 
-  it("opens on the held talk key", async () => {
+  it("sends on the held talk key", async () => {
     const opened = opens();
-    const { hook } = await microphone(options("push_to_talk"));
+    const { hook, send } = await microphone(options("push_to_talk"));
     await hook.rerender(options("push_to_talk", { held: true }));
-    expect(opened).toHaveLength(1);
+    opened[0]?.frame(new Float32Array(960), 0.5);
+    expect(send).toHaveBeenCalledOnce();
     expect(hook.current.keyed).toBe(true);
     await hook.rerender(options("push_to_talk"));
-    expect(opened[0]?.stop).toHaveBeenCalledOnce();
+    opened[0]?.frame(new Float32Array(960), 0.5);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("sends each frame up the socket and shows the loudest once a tick", async () => {
@@ -184,12 +195,11 @@ describe("useMicrophone", () => {
     expect(startCapture.mock.calls.map(([, input]) => input)).toEqual([null, "Headset"]);
   });
 
-  it("stops a microphone that opens after the key lifted", async () => {
+  it("stops a microphone that opens after nothing hears it", async () => {
     const late = deferred<Capture>();
     startCapture.mockReturnValue(late.promise);
     const { hook } = await microphone(options("push_to_talk"));
-    await update(() => hook.current.key());
-    await update(() => hook.current.unkey());
+    await hook.rerender(options("push_to_talk", { heard: false }));
     const stop = vi.fn<() => void>();
     await update(() => late.resolve({ stop }));
     expect(stop).toHaveBeenCalledOnce();

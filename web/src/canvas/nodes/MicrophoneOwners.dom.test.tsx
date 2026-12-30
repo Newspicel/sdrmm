@@ -11,6 +11,7 @@ import { type Workspace, WorkspaceProvider } from "../context";
 import { NoInspect } from "../inspector";
 import { MicrophoneFace } from "./MicrophoneFace";
 import { MicrophoneOwners } from "./MicrophoneOwners";
+import { microphoneOf } from "./microphones";
 import { PanelSurface } from "./NodeShell";
 
 type OnFrame = (frame: Float32Array, peak: number) => void;
@@ -110,7 +111,7 @@ describe("MicrophoneOwners", () => {
     expect(talk(container, "panel").getAttribute("aria-pressed")).toBe("true");
     await update(() => talk(container, "canvas").dispatchEvent(pointer("pointerup")));
     expect(talk(container, "panel").getAttribute("aria-pressed")).toBe("false");
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it("keeps sending while no face is on screen", async () => {
@@ -129,11 +130,12 @@ describe("MicrophoneOwners", () => {
     await update(() => key.dispatchEvent(space("keydown")));
     expect(key.getAttribute("aria-pressed")).toBe("true");
     await update(() => key.blur());
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(key.getAttribute("aria-pressed")).toBe("false");
 
     await update(() => key.dispatchEvent(space("keydown")));
+    expect(microphoneOf("mic").keyed).toBe(true);
     await rerender(scene(value, null));
-    expect(stop).toHaveBeenCalledTimes(2);
+    expect(microphoneOf("mic").keyed).toBe(false);
   });
 
   it("holds a latched key through a blur and lets go on the next press", async () => {
@@ -144,10 +146,8 @@ describe("MicrophoneOwners", () => {
     await update(() => key.dispatchEvent(pointer("pointerup")));
     await update(() => key.blur());
     expect(key.textContent).toBe("Latched");
-    expect(stop).not.toHaveBeenCalled();
     await update(() => key.dispatchEvent(pointer("pointerdown")));
     expect(key.textContent).toBe("Talk");
-    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("opens no microphone for a viewer, whose audio the server refuses", async () => {

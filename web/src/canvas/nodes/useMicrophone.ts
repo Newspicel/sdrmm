@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { onDevicesSettled } from "../../lib/audio/devices";
 import { encodeMicrophonePcm } from "../../lib/microphone";
 import { type Capture, startCapture } from "../../lib/microphoneCapture";
@@ -21,7 +21,7 @@ export interface Microphone {
   keyed: boolean;
   /** The button stays keyed after it is let go. */
   latched: boolean;
-  /** The browser microphone is open and every frame goes up the socket. */
+  /** Every frame the open microphone hears goes up the socket. */
   live: boolean;
   level: number;
   error: string | null;
@@ -31,9 +31,9 @@ export interface Microphone {
   release: () => void;
 }
 
-/** Push to talk opens on the key; the other modes stay open and leave the gate to the server. */
-export function captures(options: Omit<MicrophoneOptions, "input">, keyed: boolean): boolean {
-  return options.heard && (keyed || options.send !== "push_to_talk");
+/** Push to talk sends on the key; the other modes always send and leave the gate to the server. */
+export function sends(send: SendMode, keyed: boolean): boolean {
+  return keyed || send !== "push_to_talk";
 }
 
 export interface MicrophoneState {
@@ -112,7 +112,10 @@ export function peakTicker(publish: (peak: number) => void): PeakTicker {
   };
 }
 
-/** Opens the microphone only while something hears it, and sends each frame up the socket. */
+/**
+ * Opens the microphone while something hears it, and sends its frames up the socket. Push to talk
+ * keeps it open between keys: opening takes long enough to lose the first words.
+ */
 export function useMicrophone(
   node: string,
   socket: SdrSocket,
@@ -128,13 +131,17 @@ export function useMicrophone(
     dispatch({ type: "unkey" });
   }
   const keyed = state.pressed || options.held;
-  const capturing = captures(options, keyed);
   const { attempt } = state;
-  const { input } = options;
+  const { input, heard } = options;
+  const sending = heard && sends(options.send, keyed);
+  const gate = useRef(sending);
+  useLayoutEffect(() => {
+    gate.current = sending;
+  }, [sending]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt is what opens it again
   useEffect(() => {
-    if (!capturing) {
+    if (!heard) {
       return;
     }
     let stopped = false;
@@ -142,6 +149,9 @@ export function useMicrophone(
     const meter = peakTicker(setLevel);
     startCapture(
       (frame, peak) => {
+        if (!gate.current) {
+          return;
+        }
         socket.send({ type: "Speak", data: { node, pcm: encodeMicrophonePcm(frame) } });
         meter.hold(peak);
       },
@@ -181,11 +191,11 @@ export function useMicrophone(
       setRunning(true);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new attempt is what opens it again
-  }, [capturing, node, socket, input, attempt]);
+  }, [heard, node, socket, input, attempt]);
 
   useEffect(
-    () => (capturing ? onDevicesSettled(() => dispatch({ type: "devices" })) : undefined),
-    [capturing],
+    () => (heard ? onDevicesSettled(() => dispatch({ type: "devices" })) : undefined),
+    [heard],
   );
 
   const release = useCallback(() => dispatch({ type: "release" }), []);
@@ -200,7 +210,7 @@ export function useMicrophone(
   return {
     keyed,
     latched: state.latched,
-    live: capturing && running && state.error === null,
+    live: sending && running && state.error === null,
     level,
     error: state.error,
     key,
