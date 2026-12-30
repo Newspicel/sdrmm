@@ -6,6 +6,7 @@ pub(crate) mod fixture;
 mod front;
 mod luma;
 mod model;
+mod nyquist;
 mod picture;
 mod secam;
 mod standard;

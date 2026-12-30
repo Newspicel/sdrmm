@@ -69,12 +69,15 @@ export const fakeCompute = ((op: string, input: never) => {
   switch (op) {
     case "models":
       return {
-        models: ["rt4d", "d890uv"].map((id) => ({
+        models: ["rt4d", "d890uv"].map(
+          (id) =>
+            ({
               id,
               model: id,
               limits: { features: {} },
               settings: { sections: [] },
-            }) as unknown as RadioModelDescriptor),
+            }) as unknown as RadioModelDescriptor,
+        ),
       };
     case "ports":
       return { ports, ignored_ports: [] };

@@ -32,17 +32,13 @@ pub struct DmrParams {
     pub ignore_crc: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<VoiceKey>,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub scrambler: DmrScrambler,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scrambler_key: String,
     /// The serial port of a DVSI vocoder chip that synthesizes the voice; unset is blip25.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocoder: Option<String>,
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
 }
 
 labelled! {

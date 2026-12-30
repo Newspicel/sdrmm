@@ -6932,6 +6932,7 @@
           "type": "dmr",
           "settings": {
             "ignore_crc": false,
+            "scrambler": "off",
             "slots": "both"
           }
         },

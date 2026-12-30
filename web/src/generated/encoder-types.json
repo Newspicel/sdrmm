@@ -744,6 +744,11 @@
                 "value": "standard",
                 "label": "DMR standard",
                 "title": "ETSI TS 102 361-3 text"
+              },
+              {
+                "value": "anytone",
+                "label": "AnyTone",
+                "title": "DMR standard with the letters as AnyTone radios read them"
               }
             ]
           },

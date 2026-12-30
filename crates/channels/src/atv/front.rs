@@ -10,7 +10,8 @@ use sdrmm_modem::analog::{AngleDemod, AngleDetector, AngleKind, AngleParams, Ang
 use sdrmm_decoder::{AUDIO_RATE, ChannelError, ChannelOutputs};
 use sdrmm_dsp::audio::clip::clamp_full_scale;
 
-const AM_TAPS: usize = 63;
+use super::nyquist::{AM_HALF, AM_TAPS, filter_nyquist};
+
 const RESAMPLER_DB: f64 = 50.0;
 const SOUND_IF_RATE_HZ: f64 = 240_000.0;
 pub(super) const SOUND_DEVIATION_HZ: f64 = 50_000.0;
@@ -332,8 +333,6 @@ impl CarrierLock {
     }
 }
 
-const AM_HALF: usize = AM_TAPS / 2;
-
 /// AM video detected against the recovered carrier through a Nyquist slope, so a vestigial
 /// sideband comes out flat and its chroma unbent; a double sideband passes the same way.
 #[derive(Clone, Debug)]
@@ -384,91 +383,6 @@ impl Synchronous {
         self.im.copy_within(len..len + hist, 0);
         self.re.truncate(hist);
         self.im.truncate(hist);
-    }
-}
-
-/// Fused symmetric `even` and antisymmetric `odd` Nyquist-slope FIR: computes `even(re) - odd(im)`
-/// in one pass with half the multiplies.
-fn filter_nyquist(
-    re: &[f32],
-    im: &[f32],
-    even_half: &[f32; AM_HALF],
-    even_mid: f32,
-    odd_half: &[f32; AM_HALF],
-    out: &mut [f32],
-) {
-    let last = AM_TAPS - 1;
-    #[cfg(target_arch = "aarch64")]
-    let done = {
-        use std::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vfmaq_f32, vfmsq_f32, vld1q_f32, vmulq_f32, vst1q_f32,
-            vsubq_f32,
-        };
-        let mut done = 0usize;
-        let len = out.len();
-        let n16 = len & !15;
-        let rp = re.as_ptr();
-        let ip = im.as_ptr();
-        let dp = out.as_mut_ptr();
-        let emid = unsafe { vdupq_n_f32(even_mid) };
-        unsafe {
-            while done < n16 {
-                let mut a0 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF)), emid);
-                let mut a1 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 4)), emid);
-                let mut a2 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 8)), emid);
-                let mut a3 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF + 12)), emid);
-                for k in 0..AM_HALF {
-                    let ek = vdupq_n_f32(even_half[k]);
-                    let ok = vdupq_n_f32(odd_half[k]);
-                    let lo = done + k;
-                    let hi = done + last - k;
-                    let r0 = vaddq_f32(vld1q_f32(rp.add(lo)), vld1q_f32(rp.add(hi)));
-                    let r1 = vaddq_f32(vld1q_f32(rp.add(lo + 4)), vld1q_f32(rp.add(hi + 4)));
-                    let r2 = vaddq_f32(vld1q_f32(rp.add(lo + 8)), vld1q_f32(rp.add(hi + 8)));
-                    let r3 = vaddq_f32(vld1q_f32(rp.add(lo + 12)), vld1q_f32(rp.add(hi + 12)));
-                    let i0 = vsubq_f32(vld1q_f32(ip.add(hi)), vld1q_f32(ip.add(lo)));
-                    let i1 = vsubq_f32(vld1q_f32(ip.add(hi + 4)), vld1q_f32(ip.add(lo + 4)));
-                    let i2 = vsubq_f32(vld1q_f32(ip.add(hi + 8)), vld1q_f32(ip.add(lo + 8)));
-                    let i3 = vsubq_f32(vld1q_f32(ip.add(hi + 12)), vld1q_f32(ip.add(lo + 12)));
-                    a0 = vfmsq_f32(vfmaq_f32(a0, r0, ek), i0, ok);
-                    a1 = vfmsq_f32(vfmaq_f32(a1, r1, ek), i1, ok);
-                    a2 = vfmsq_f32(vfmaq_f32(a2, r2, ek), i2, ok);
-                    a3 = vfmsq_f32(vfmaq_f32(a3, r3, ek), i3, ok);
-                }
-                vst1q_f32(dp.add(done), a0);
-                vst1q_f32(dp.add(done + 4), a1);
-                vst1q_f32(dp.add(done + 8), a2);
-                vst1q_f32(dp.add(done + 12), a3);
-                done += 16;
-            }
-            while done + 4 <= len {
-                let mut a0 = vmulq_f32(vld1q_f32(rp.add(done + AM_HALF)), emid);
-                for k in 0..AM_HALF {
-                    let ek = vdupq_n_f32(even_half[k]);
-                    let ok = vdupq_n_f32(odd_half[k]);
-                    let lo = done + k;
-                    let hi = done + last - k;
-                    let r0 = vaddq_f32(vld1q_f32(rp.add(lo)), vld1q_f32(rp.add(hi)));
-                    let i0 = vsubq_f32(vld1q_f32(ip.add(hi)), vld1q_f32(ip.add(lo)));
-                    a0 = vfmsq_f32(vfmaq_f32(a0, r0, ek), i0, ok);
-                }
-                vst1q_f32(dp.add(done), a0);
-                done += 4;
-            }
-        }
-        done
-    };
-    #[cfg(not(target_arch = "aarch64"))]
-    let done = 0usize;
-
-    for (offset, slot) in out[done..].iter_mut().enumerate() {
-        let base = done + offset;
-        let mut sum = even_mid * re[base + AM_HALF];
-        for k in 0..AM_HALF {
-            sum += even_half[k] * (re[base + last - k] + re[base + k])
-                - odd_half[k] * (im[base + last - k] - im[base + k]);
-        }
-        *slot = sum;
     }
 }
 
