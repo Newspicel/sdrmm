@@ -17,12 +17,15 @@ const PORT_ID_LOCATION_INTERFACE: u8 = 2;
 const COMPRESSED_HEADER: usize = 5;
 const VERTEX_TEXT_AT: usize = 21;
 
+pub(super) const DEFINED_BCD: u8 = 0x01;
 const DEFINED_UTF8: u8 = 0x12;
 pub(crate) const DEFINED_UTF16_LE: u8 = 0x15;
 /// The unit Hytera radios put ahead of a text.
 pub(crate) const HYTERA_SINGLE: [u8; 2] = [0, 1];
 const HYTERA_PART: [u8; 2] = [1, 0];
 const HYTERA_BLANK: [u8; 2] = [0, 0];
+/// The highest value a decimal digit, `*` or `#` is stored as.
+const LAST_DIGIT: u8 = 11;
 
 /// What the octets of a packet turn out to say.
 pub(crate) enum Content {
@@ -342,7 +345,7 @@ pub(super) fn network_interface(data: &[u8]) -> Content {
 /// Defined short data, by the formats of ETSI TS 102 361-1, table 9.50.
 pub(super) fn defined(format: u8, data: &[u8]) -> Content {
     let read = match format {
-        0x01 => Some(digits(data, data.len() * 2)),
+        DEFINED_BCD => hytera_latin(data).or_else(|| Some(digits(data, data.len() * 2))),
         0x02 => Some(seven_bit(data, data.len() * 8 / 7)),
         0x03..=0x11 => eight_bit(data),
         DEFINED_UTF8 => std::str::from_utf8(data).ok().and_then(printable),
@@ -363,6 +366,19 @@ fn after_hytera_prefix(mut data: &[u8]) -> &[u8] {
         data = rest;
     }
     data
+}
+
+/// The UTF-16LE text some radios send in Hytera's layout under the name of decimal digits.
+fn hytera_latin(data: &[u8]) -> Option<String> {
+    let units = after_hytera_prefix(data);
+    let headed = units.len() < data.len();
+    let latin = units.as_chunks::<2>().0.iter().all(|unit| unit[1] == 0);
+    let no_digits = units
+        .iter()
+        .any(|octet| octet >> 4 > LAST_DIGIT || octet & 0xF > LAST_DIGIT);
+    (headed && (latin || no_digits))
+        .then(|| utf16(units, false))
+        .flatten()
 }
 
 /// Unified data transport, by the formats of ETSI TS 102 361-1, table 9.51.
@@ -395,7 +411,7 @@ fn digits(data: &[u8], count: usize) -> String {
         .filter_map(|digit| match digit {
             0..=9 => Some(char::from(b'0' + digit)),
             10 => Some('*'),
-            11 => Some('#'),
+            LAST_DIGIT => Some('#'),
             _ => None,
         })
         .collect()

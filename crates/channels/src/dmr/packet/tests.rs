@@ -305,6 +305,23 @@ fn a_hytera_short_text_off_the_air_is_read() {
     assert_eq!(text_of(packet.content()), "AHOJ");
 }
 
+/// The blocks an `AnyTone` AT-D890UV sent, which call its UTF-16 text decimal digits.
+#[test]
+fn a_hytera_text_from_an_anytone_is_read() {
+    let mut header = header(SAP_SHORT_DATA, 3, 4, false);
+    header.shape = Shape::Defined(service::DEFINED_BCD);
+    let packet = assembled(
+        &[
+            "00004c0054004d0044004100",
+            "2e00470050004a0050004700",
+            "4a0000000000000098547f9f",
+        ],
+        header,
+    );
+    assert!(packet.whole, "the checksum did not come out");
+    assert_eq!(text_of(packet.content()), "LTMDA.GPJPGJ");
+}
+
 #[test]
 fn a_block_checksum_wears_the_mask_of_its_rate() {
     assert_eq!(block_crc(&bytes("747ea34235ccc44a774b"), 1), 69);
@@ -329,6 +346,8 @@ fn a_status_message_is_whole_in_its_header() {
 fn short_data_is_read_in_the_format_its_header_names() {
     for (format, data, said) in [
         (0x01, "12a4", "12*4"),
+        (0x01, "00001234", "00001234"),
+        (0x01, "0001310032000000", "12"),
         (0x02, "9197c8", "Hey"),
         (0x03, "48656c6c6f", "Hello"),
         (0x12, "4bc3b66c6e", "Köln"),
