@@ -193,9 +193,9 @@ function ChipFace({
         : "font-medium text-ink";
   return (
     <>
-      <span className="font-sans">{label}</span>
-      <b className={shade}>{value}</b>
-      {unit !== undefined && unit !== "" && <span>{unit}</span>}
+      <span className="shrink-0 font-sans">{label}</span>
+      <b className={`min-w-0 truncate ${shade}`}>{value}</b>
+      {unit !== undefined && unit !== "" && <span className="shrink-0">{unit}</span>}
     </>
   );
 }
@@ -335,7 +335,7 @@ export function ChoiceChip<T extends string | number>({
       tone={tone}
       disabled={disabled}
       padded={false}
-      width="w-44"
+      width="w-max min-w-44"
     >
       {(close) => (
         <div role="listbox" aria-label={title} className="flex flex-col py-1">

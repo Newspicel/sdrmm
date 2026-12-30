@@ -54,7 +54,7 @@ function AudioFileNodeFace({ node }: { node: PatchNodeOf<"audio_file"> }) {
           looping={looping}
           disabled={file === null}
         />
-        <div className="flex items-center gap-1 pr-2">
+        <div className="flex items-start gap-1 pr-2">
           <Chips className="min-w-0 flex-1">
             <ChoiceChip
               label="File"
@@ -73,18 +73,20 @@ function AudioFileNodeFace({ node }: { node: PatchNodeOf<"audio_file"> }) {
               onChange={(next) => edit({ looping: next === "on" })}
             />
           </Chips>
-          <FilePickButton
-            label="Upload audio"
-            title="Add a WAV, MP3 or FLAC file from this computer"
-            accept={ACCEPT}
-            compact
-            pending={upload.isPending}
-            onPick={([picked]) => {
-              if (picked !== undefined) {
-                upload.mutate(picked);
-              }
-            }}
-          />
+          <div className="flex shrink-0 pt-1">
+            <FilePickButton
+              label="Upload audio"
+              title="Add a WAV, MP3 or FLAC file from this computer"
+              accept={ACCEPT}
+              compact
+              pending={upload.isPending}
+              onPick={([picked]) => {
+                if (picked !== undefined) {
+                  upload.mutate(picked);
+                }
+              }}
+            />
+          </div>
         </div>
         {error !== null && <FaceFault message={error} />}
       </FaceBody>

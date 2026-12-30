@@ -122,7 +122,7 @@ export const CHIP_SM =
   "font-mono text-2xs text-ink";
 
 const CHIP_BASE =
-  `${INTERACTIVE} h-5 gap-1 border border-transparent px-1.5 font-mono text-2xs ` +
+  `${INTERACTIVE} h-5 max-w-full gap-1 border border-transparent px-1.5 font-mono text-2xs ` +
   "whitespace-nowrap text-ink-faint hover:text-ink-dim " +
   "aria-expanded:border-accent-dim aria-expanded:bg-well";
 
@@ -131,7 +131,7 @@ export const CHIP_SETTING = `${CHIP_BASE} bg-ink/10 hover:bg-ink/15 aria-pressed
 export const CHIP_SETTING_QUIET = `${CHIP_BASE} bg-ink/5 hover:bg-ink/10`;
 
 export const CHIP_READOUT =
-  "inline-flex h-5 items-center gap-1 rounded-control bg-ink/5 px-1.5 font-mono text-2xs " +
+  "inline-flex h-5 max-w-full items-center gap-1 rounded-control bg-ink/5 px-1.5 font-mono text-2xs " +
   "whitespace-nowrap text-ink-faint";
 
 const KEY_BASE =
