@@ -2680,7 +2680,11 @@ async fn an_ocusync_drone_id_survives_resampling_from_a_faster_radio() {
             blanker: Default::default(),
             if_filter: Default::default(),
         },
-        sdrmm_wire::DecoderEvent::is::<RemoteIdFrame>,
+        |event| {
+            event
+                .read::<RemoteIdFrame>()
+                .is_some_and(|frame| frame.uas_id.is_some())
+        },
     )
     .await;
     let frame = record
