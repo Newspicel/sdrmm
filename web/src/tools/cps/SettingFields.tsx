@@ -32,12 +32,14 @@ export function SettingCell(props: FieldProps) {
     .filter(Boolean)
     .join(". ");
   return (
-    <div className="flex w-52 flex-col gap-1" title={title === "" ? undefined : title}>
+    <div className="flex min-w-0 flex-col gap-1" title={title === "" ? undefined : title}>
       <div className="flex h-5 items-center justify-between gap-1">
-        <span className={LABEL}>{field.label}</span>
+        <span className={`${LABEL} min-w-0 truncate ${value === undefined ? "" : "text-ink"}`}>
+          {field.label}
+        </span>
         <Button
           type="button"
-          className={ICON_BTN_SM}
+          className={`${ICON_BTN_SM} ${value === undefined ? "invisible" : ""}`}
           aria-label={`${field.label}: ${AS_ON_RADIO}`}
           title={AS_ON_RADIO}
           disabled={value === undefined}
@@ -205,7 +207,7 @@ export function NameList({
   const free = options.filter((name) => !held.has(name));
   const full = max !== undefined && names.length >= max;
   return (
-    <div className="flex min-w-52 flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <SearchableSelect
         label={`Add to ${label}`}
         className="w-full"
@@ -217,7 +219,10 @@ export function NameList({
         ]}
         onChange={(name) => onChange([...names, name])}
       />
-      <ul className="max-h-48 overflow-auto rounded-control border border-line" aria-label={label}>
+      <ul
+        className="max-h-72 overflow-auto rounded-control border border-line empty:hidden"
+        aria-label={label}
+      >
         {names.map((name, index) => (
           <li key={name} className="flex items-center gap-1 pl-2 font-mono text-xs text-ink">
             <span className="min-w-0 flex-1 truncate">{name}</span>

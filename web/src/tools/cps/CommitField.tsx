@@ -8,6 +8,7 @@ export function CommitField({
   value,
   onCommit,
   className = "w-28",
+  look = FIELD,
   secret = false,
   disabled = false,
   placeholder,
@@ -16,6 +17,7 @@ export function CommitField({
   value: string;
   onCommit: (text: string) => void;
   className?: string;
+  look?: string;
   secret?: boolean;
   disabled?: boolean;
   placeholder?: string;
@@ -29,7 +31,7 @@ export function CommitField({
   };
   return (
     <Input
-      className={`${FIELD} ${className}`}
+      className={`${look} ${className}`}
       type={secret ? "password" : "text"}
       autoComplete="off"
       aria-label={label}

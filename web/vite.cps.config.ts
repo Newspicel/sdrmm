@@ -24,6 +24,8 @@ export default defineConfig({
   root: path("cps"),
   publicDir: path("public"),
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss(), hostHeaders],
+  /** The dev server asks for the entry above its root as `/src`. */
+  resolve: { alias: [{ find: /^\/src\//, replacement: `${path("src")}/` }] },
   worker: { format: "es" },
   server: { headers, fs: { allow: [path(".")] } },
   preview: { headers },

@@ -27,6 +27,11 @@ export function formatShift(channel: CodeplugChannel): string {
   return `${sign}${(Math.abs(shift) / 1_000_000).toFixed(4)}`;
 }
 
+/** The shift as a field takes it back, with no more digits than it needs. */
+export function formatShiftField(channel: CodeplugChannel): string {
+  return String((channel.tx_hz - channel.rx_hz) / 1_000_000);
+}
+
 export function formatTone(tone: Tone | null | undefined): string {
   if (tone === null || tone === undefined) {
     return "-";
@@ -134,6 +139,20 @@ export function candidateModels(
 
 export function modelLabel(model: RadioModelDescriptor): string {
   return `${model.manufacturer} ${model.model}`;
+}
+
+export function modelName(
+  models: readonly RadioModelDescriptor[],
+  id: string | null | undefined,
+): string {
+  const model = models.find((entry) => entry.id === id);
+  return model === undefined ? (id ?? "") : modelLabel(model);
+}
+
+/** The one port that is a radio for sure, so it need not be picked. */
+export function surePort(ports: readonly CpsPort[]): string {
+  const sure = ports.filter((port) => port.match_kind === "confirmed");
+  return sure.length === 1 ? (sure[0]?.port ?? "") : "";
 }
 
 export function portOptions(ports: readonly CpsPort[]): { value: string; label: string }[] {

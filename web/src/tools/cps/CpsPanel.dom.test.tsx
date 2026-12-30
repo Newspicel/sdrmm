@@ -133,13 +133,23 @@ function libraryEntry(container: HTMLElement, name: string): HTMLButtonElement {
   return found;
 }
 
+describe("CpsPanel library", () => {
+  it("opens the first codeplug by itself and picks the one sure port", async () => {
+    const api = reportServer();
+    const { container } = await render(withQueries(<CpsPanel />));
+    await waitFor(() => expect(api.calls(CODEPLUG)).toBeGreaterThan(0));
+    await waitFor(() => expect(button(container, "Write to radio").disabled).toBe(false));
+  });
+});
+
 describe("CpsPanel reports", () => {
   it("shows the write's report after a copy, and only on its codeplug", async () => {
     reportServer();
     const { container } = await render(withQueries(<CpsPanel />));
     await waitFor(() => expect(container.textContent).toContain("Club net"));
     await click(libraryEntry(container, "Club net"));
-    await click(button(container, "Copy for that radio"));
+    await click(button(container, "Copy"));
+    await click(button(document.body, "Copy for that radio"));
     await waitFor(() => expect(container.textContent).toContain("from the copy"));
 
     await click(libraryEntry(container, "Home net"));

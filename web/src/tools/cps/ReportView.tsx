@@ -1,4 +1,8 @@
-import { LABEL, TABLE_CELL } from "../../components/controls";
+import { X } from "lucide-react";
+import { useState } from "react";
+import { Button } from "../../components/BaseControls";
+import { ICON_BTN_SM, LABEL, TABLE_CELL } from "../../components/controls";
+import { Icon } from "../../components/Icon";
 import type { ConversionReport } from "../../lib/types";
 import { countsLine, groupIssues, issueLine, reportSummary } from "./cps";
 
@@ -9,15 +13,26 @@ const TONE = {
 } as const;
 
 export function ReportView({ report }: { report: ConversionReport | null }) {
-  if (report === null) {
+  const [closed, setClosed] = useState<ConversionReport | null>(null);
+  if (report === null || report === closed) {
     return null;
   }
   const groups = groupIssues(report);
   return (
-    <section className="flex flex-col gap-2 rounded-control border border-line bg-panel-2 p-3">
-      <header className="flex flex-wrap items-baseline justify-between gap-2">
-        <h4 className={LABEL}>Fit for {report.target_model}</h4>
-        <span className="font-mono text-xs text-ink">{reportSummary(report)}</span>
+    <section className="flex max-h-56 shrink-0 flex-col gap-2 overflow-auto border-b border-line bg-panel-2 px-3 py-2">
+      <header className="flex items-center gap-3">
+        <h4 className="text-xs font-semibold text-ink">{reportSummary(report)}</h4>
+        <span className={LABEL}>Fit for {report.target_model}</span>
+        <span className="flex-1" />
+        <Button
+          type="button"
+          className={ICON_BTN_SM}
+          aria-label="Close report"
+          title="Close report"
+          onClick={() => setClosed(report)}
+        >
+          <Icon glyph={X} size={12} />
+        </Button>
       </header>
       <p className="font-mono text-2xs text-ink-dim">{countsLine(report)}</p>
       {groups.map((group) => (

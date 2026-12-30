@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
-import { BTN, FIELD, LABEL, listItem, TABLE_CELL, TABLE_HEAD } from "../../components/controls";
+import { BTN, FIELD, listItem, TABLE_CELL, TABLE_HEAD } from "../../components/controls";
 import { Select } from "../../components/Select";
 import type {
   Codeplug,
@@ -13,11 +13,12 @@ import type {
   RadioSettingTable,
   RadioSettingValue,
 } from "../../lib/types";
-import { Labelled } from "./ChannelEditor";
 import { modelLabel } from "./cps";
+import { Labelled } from "./Inspector";
 import { AS_ON_RADIO, SettingCell } from "./SettingFields";
 import {
   findFields,
+  heldCount,
   newRow,
   type Sources,
   sectionIsHeld,
@@ -31,6 +32,9 @@ import {
   withSettings,
   withValue,
 } from "./settings";
+
+const HEADING = "text-sm font-semibold text-ink";
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] items-start gap-x-4 gap-y-3";
 
 /** Everything a radio can be set to, laid out from what its driver says it has. */
 export function SettingsView({
@@ -58,8 +62,11 @@ export function SettingsView({
   const settings = codeplug.radio_settings?.[model.id] ?? {};
   const save = (next: RadioSettings) => onSave(withSettings(codeplug, model.id, next));
   return (
-    <div className="flex min-h-0 flex-1 gap-3">
-      <nav className="flex w-44 shrink-0 flex-col gap-2" aria-label="Setting sections">
+    <div className="flex min-h-0 flex-1">
+      <nav
+        className="flex w-56 shrink-0 flex-col gap-2 border-r border-line p-3"
+        aria-label="Setting sections"
+      >
         <Labelled name="Radio">
           <Select
             label="Settings of"
@@ -82,6 +89,7 @@ export function SettingsView({
             <Button
               key={entry.id}
               type="button"
+              aria-label={entry.label}
               aria-pressed={entry === section && search.trim() === ""}
               className={`${listItem(entry === section && search.trim() === "", false)} hover:text-ink`}
               onClick={() => {
@@ -89,12 +97,13 @@ export function SettingsView({
                 setSearch("");
               }}
             >
-              {entry.label}
+              <span className="min-w-0 flex-1 truncate text-left">{entry.label}</span>
+              <Held count={heldCount(settings, entry)} />
             </Button>
           ))}
         </div>
       </nav>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-auto">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-auto p-4">
         {search.trim() !== "" ? (
           <Found
             schema={schema}
@@ -120,6 +129,18 @@ export function SettingsView({
   );
 }
 
+/** How many settings of a section are set here, the rest being the radio's. */
+function Held({ count }: { count: number }) {
+  return (
+    <span
+      className={`font-mono text-2xs ${count === 0 ? "text-ink-faint" : "text-accent"}`}
+      title="Set here"
+    >
+      {count}
+    </span>
+  );
+}
+
 interface PartProps {
   schema: RadioSettingsSchema;
   settings: RadioSettings;
@@ -133,7 +154,7 @@ function Found({ schema, search, settings, from, onSave }: PartProps & { search:
   const within = sections.filter((section) => found.some((entry) => entry.section === section));
   return within.map((section) => (
     <div key={section.id} className="flex flex-col gap-2">
-      <span className={LABEL}>{section.label}</span>
+      <h4 className={HEADING}>{section.label}</h4>
       <Fields
         fields={found.filter((entry) => entry.section === section).map((entry) => entry.field)}
         settings={settings}
@@ -151,7 +172,7 @@ function Fields({
   onSave,
 }: Omit<PartProps, "schema"> & { fields: readonly RadioSettingField[] }) {
   return (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+    <div className={GRID}>
       {fields.map((field) => (
         <SettingCell
           key={field.id}
@@ -171,7 +192,8 @@ function Section(props: PartProps & { section: RadioSettingSection }) {
   const { section, settings, onSave } = props;
   return (
     <>
-      <div>
+      <div className="flex items-center justify-between gap-2">
+        <h4 className={HEADING}>{section.label}</h4>
         <ConfirmButton
           label={AS_ON_RADIO}
           size="md"
@@ -210,8 +232,9 @@ function Table({
   return (
     <section className="flex flex-col gap-2" aria-label={table.label}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className={LABEL}>
-          {table.label} · {held === undefined ? AS_ON_RADIO : `${rows.length}/${table.max_rows}`}
+        <h5 className="text-xs font-semibold text-ink">{table.label}</h5>
+        <span className="mr-auto font-mono text-2xs text-ink-faint">
+          {held === undefined ? AS_ON_RADIO : `${rows.length} of ${table.max_rows}`}
         </span>
         {fixed.length === 0 && (
           <>
@@ -258,7 +281,7 @@ function Table({
         />
       </div>
       {row !== undefined && (
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+        <div className={GRID}>
           {fixed[picked] !== undefined && (
             <span className="w-32 truncate pt-7 text-xs text-ink">{fixed[picked]}</span>
           )}
@@ -289,7 +312,7 @@ function Table({
             {rows.map((entry, index) => (
               <tr
                 key={fixed[index] ?? index}
-                className={`border-t border-line ${index === picked ? "bg-panel-2" : ""}`}
+                className={`border-t border-line ${index === picked ? "bg-accent/15" : "hover:bg-panel-2"}`}
               >
                 <td className={TABLE_CELL}>
                   <Button

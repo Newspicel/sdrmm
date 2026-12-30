@@ -5,6 +5,7 @@ import {
   keyInUse,
   parseHz,
   parseKey,
+  parseShift,
   parseTone,
   parseWhole,
   withChannel,
@@ -31,6 +32,13 @@ const CODEPLUG: Codeplug = {
 };
 
 describe("codeplug fields", () => {
+  it("reads a signed shift, and nothing as none", () => {
+    expect(parseShift("-7,6")).toBe(-7_600_000);
+    expect(parseShift("+0.6")).toBe(600_000);
+    expect(parseShift("")).toBe(0);
+    expect(parseShift("up")).toBe(null);
+  });
+
   it("reads MHz with a point or a comma and refuses the rest", () => {
     expect(parseHz("446.00625")).toBe(446_006_250);
     expect(parseHz("446,00625")).toBe(446_006_250);

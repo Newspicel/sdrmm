@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { CpsCodeplugInfo } from "../../lib/types";
 import { button, click, render, waitFor, withQueries } from "../../test/dom";
 import { fakeServer } from "../../test/fakeServer";
-import { LibraryPanel } from "./LibraryPanel";
+import { LibraryPanel, type Opened } from "./LibraryPanel";
 
 const LIBRARY = "GET /api/cps/library";
+const OPEN: Opened = { kind: "codeplug", id: 3 };
 const DELETE = "DELETE /api/cps/codeplugs/3";
 
 const CODEPLUG: CpsCodeplugInfo = {
@@ -26,36 +27,38 @@ function server(remove: () => unknown) {
 
 async function removeCodeplug(container: HTMLElement): Promise<void> {
   await waitFor(() => expect(container.textContent).toContain("Club net"));
-  await click(button(container, "Remove"));
-  await click(button(container, "Confirm remove"));
+  await click(button(container, "Remove Club net"));
+  await click(button(container, "Confirm remove Club net"));
 }
 
 describe("LibraryPanel", () => {
   it("clears the selection and refreshes the library when the open codeplug is removed", async () => {
     const api = server(() => new Response(null, { status: 204 }));
-    const onSelect = vi.fn();
-    const panel = await render(withQueries(<LibraryPanel selected={3} onSelect={onSelect} />));
+    const onOpen = vi.fn();
+    const panel = await render(withQueries(<LibraryPanel opened={OPEN} onOpen={onOpen} />));
     await removeCodeplug(panel.container);
     await waitFor(() => expect(api.calls(LIBRARY)).toBe(2));
     expect(api.calls(DELETE)).toBe(1);
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith(null);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("keeps the selection when another codeplug is removed", async () => {
     const api = server(() => new Response(null, { status: 204 }));
-    const onSelect = vi.fn();
-    const panel = await render(withQueries(<LibraryPanel selected={9} onSelect={onSelect} />));
+    const onOpen = vi.fn();
+    const panel = await render(
+      withQueries(<LibraryPanel opened={{ kind: "codeplug", id: 9 }} onOpen={onOpen} />),
+    );
     await removeCodeplug(panel.container);
     await waitFor(() => expect(api.calls(LIBRARY)).toBe(2));
-    expect(onSelect).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("shows why a removal failed", async () => {
     server(() => Response.json({ error: "codeplug in use" }, { status: 409 }));
-    const onSelect = vi.fn();
-    const panel = await render(withQueries(<LibraryPanel selected={3} onSelect={onSelect} />));
+    const onOpen = vi.fn();
+    const panel = await render(withQueries(<LibraryPanel opened={OPEN} onOpen={onOpen} />));
     await removeCodeplug(panel.container);
     await waitFor(() => expect(panel.container.textContent).toContain("codeplug in use"));
-    expect(onSelect).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

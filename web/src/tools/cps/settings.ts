@@ -109,11 +109,15 @@ export function withoutSection(
   };
 }
 
+/** How many settings and tables of a section are not left to the radio. */
+export function heldCount(settings: RadioSettings, section: RadioSettingSection): number {
+  const values = section.fields.filter(({ id }) => settings.values?.[id] !== undefined);
+  const tables = section.tables.filter(({ id }) => settings.tables?.[id] !== undefined);
+  return values.length + tables.length;
+}
+
 export function sectionIsHeld(settings: RadioSettings, section: RadioSettingSection): boolean {
-  return (
-    section.fields.some(({ id }) => settings.values?.[id] !== undefined) ||
-    section.tables.some(({ id }) => settings.tables?.[id] !== undefined)
-  );
+  return heldCount(settings, section) > 0;
 }
 
 function pointsInto(field: RadioSettingField, table: string): boolean {

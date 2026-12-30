@@ -72,6 +72,32 @@ describe("CodeplugView", () => {
     expect(container.textContent).not.toContain("Key 1");
   });
 
+  it("narrows the channels by search and picks with the arrow keys", async () => {
+    const { container } = await render(
+      <CodeplugView {...VIEW} codeplug={CODEPLUG} onSave={vi.fn()} />,
+    );
+    const names = () =>
+      [...container.querySelectorAll("[data-entry]")].map((entry) => entry.textContent);
+    expect(names()).toEqual(["PMR 1", "Team"]);
+    await update(() =>
+      container
+        .querySelector("[data-entry]")
+        ?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })),
+    );
+    expect(input(container, "Name").value).toBe("Team");
+    await type(input(container, "Find a channel"), "446.00625 fm");
+    expect(names()).toEqual(["PMR 1"]);
+  });
+
+  it("moves the transmit frequency with the shift", async () => {
+    const onSave = vi.fn();
+    const { container } = await render(
+      <CodeplugView {...VIEW} codeplug={CODEPLUG} onSave={onSave} />,
+    );
+    await commit(input(container, "Shift MHz"), "-7.6");
+    expect(onSave.mock.calls[0]?.[0].channels[0].tx_hz).toBe(438_406_250);
+  });
+
   it("adds a channel, and renames one in its zones too", async () => {
     const onSave = vi.fn();
     const { container } = await render(<CodeplugView {...VIEW} codeplug={FULL} onSave={onSave} />);

@@ -4,6 +4,7 @@ export const MODEL = {
   id: "radio",
   manufacturer: "Maker",
   model: "One",
+  limits: { channels: 4000, features: {} },
   settings: {
     sections: [
       {

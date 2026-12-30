@@ -4,27 +4,21 @@ import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { BTN, FIELD, TABLE_HEAD } from "../../components/controls";
 import { Select } from "../../components/Select";
-import {
-  addCpsGroupRadio,
-  createCpsGroup,
-  deleteCpsGroup,
-  saveCpsGroup,
-  saveCpsUser,
-  writeCpsGroupRadio,
-} from "../../lib/api";
+import { addCpsGroupRadio, saveCpsGroup, saveCpsUser, writeCpsGroupRadio } from "../../lib/api";
 import type { failuresShownTogether } from "../../lib/mutations";
 import type {
   CpsGroup,
   CpsGroupRadio,
+  CpsGroupRequest,
   CpsJob,
   CpsLibraryResponse,
   CpsUser,
   RadioModelDescriptor,
 } from "../../lib/types";
-import { Labelled } from "./ChannelEditor";
 import { CommitField } from "./CommitField";
 import { GROUP_STATES, groupRadioIsWritable, modelLabel } from "./cps";
 import { parseWhole } from "./edit";
+import { Labelled, REMOVE_ICON } from "./Inspector";
 import { ReportView } from "./ReportView";
 
 const MAX_DMR_ID = 0xff_ffff;
@@ -33,6 +27,7 @@ const CELL = "px-2 py-1 align-middle font-mono text-xs tabular-nums";
 type Shared = ReturnType<typeof failuresShownTogether>;
 
 export function GroupPanel({
+  groupId,
   library,
   models,
   port,
@@ -41,6 +36,7 @@ export function GroupPanel({
   failures,
   onChanged,
 }: {
+  groupId: number;
   library: CpsLibraryResponse;
   models: readonly RadioModelDescriptor[];
   port: string;
@@ -49,31 +45,14 @@ export function GroupPanel({
   failures: Shared;
   onChanged: () => Promise<void>;
 }) {
-  const [picked, setPicked] = useState(0);
-  const [name, setName] = useState("");
-  const group = library.groups.find((entry) => entry.id === picked) ?? library.groups[0];
-
-  const add = useMutation({
-    mutationFn: async () => createCpsGroup({ name: name.trim() }),
-    onSuccess: async (id) => {
-      setName("");
-      await onChanged();
-      setPicked(id);
-    },
-    ...failures,
-  });
+  const group = library.groups.find((entry) => entry.id === groupId);
   const save = useMutation({
     mutationFn: async ({ id, ...request }: { id: number } & Parameters<typeof saveCpsGroup>[1]) =>
       saveCpsGroup(id, request),
     onSuccess: onChanged,
     ...failures,
   });
-  const remove = useMutation({
-    mutationFn: deleteCpsGroup,
-    onSuccess: onChanged,
-    ...failures,
-  });
-  const share = (entry: CpsGroup, change: { codeplug_id?: number; device_ids?: number[] }) =>
+  const share = (entry: CpsGroup, change: Partial<CpsGroupRequest>) =>
     save.mutate({
       id: entry.id,
       name: entry.name,
@@ -82,86 +61,79 @@ export function GroupPanel({
       ...change,
     });
 
+  if (group === undefined) {
+    return null;
+  }
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <section className="flex flex-wrap items-end gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <section className="flex shrink-0 flex-wrap items-end gap-2 border-b border-line bg-panel px-3 py-2">
         <Labelled name="Group">
-          <Select
-            label="Group"
-            className="w-40"
-            value={group?.id ?? 0}
-            options={
-              group === undefined
-                ? [{ value: 0, label: "None yet" }]
-                : library.groups.map((entry) => ({ value: entry.id, label: entry.name }))
-            }
-            onChange={setPicked}
+          <CommitField
+            label="Group name"
+            className="w-48"
+            value={group.name}
+            onCommit={(text) => {
+              if (text.trim() !== "") {
+                share(group, { name: text.trim() });
+              }
+            }}
           />
         </Labelled>
-        {group !== undefined && (
-          <>
-            <Labelled name="Shared codeplug">
-              <Select
-                label="Shared codeplug"
-                className="w-52"
-                value={group.codeplug_id ?? 0}
-                options={[
-                  { value: 0, label: "Pick a codeplug…", disabled: true },
-                  ...library.codeplugs.map((info) => ({ value: info.id, label: info.name })),
-                ]}
-                onChange={(id) => share(group, { codeplug_id: id })}
-              />
-            </Labelled>
-            <ConfirmButton
-              label="Remove group"
-              size="md"
-              title="The people and radios stay in the library"
-              onConfirm={() => remove.mutate(group.id)}
-            />
-          </>
-        )}
-        <Input
-          className={`${FIELD} w-32`}
-          aria-label="New group name"
-          placeholder="New group"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <Button
-          type="button"
-          className={BTN}
-          disabled={name.trim() === "" || add.isPending}
-          onClick={() => add.mutate()}
-        >
-          Add group
-        </Button>
+        <Labelled name="Shared codeplug">
+          <Select
+            label="Shared codeplug"
+            className="w-56"
+            value={group.codeplug_id ?? 0}
+            options={[
+              { value: 0, label: "Pick a codeplug…", disabled: true },
+              ...library.codeplugs.map((info) => ({ value: info.id, label: info.name })),
+            ]}
+            onChange={(id) => share(group, { codeplug_id: id })}
+          />
+        </Labelled>
+        <Progress group={group} />
       </section>
-      {group !== undefined && (
-        <Radios
-          group={group}
-          library={library}
-          models={models}
-          port={port}
-          busy={busy}
-          failures={failures}
-          onChanged={onChanged}
-          onLeave={(device) =>
-            share(group, {
-              device_ids: group.radios
-                .map((radio) => radio.device_id)
-                .filter((id) => id !== device),
-            })
-          }
-        />
-      )}
       <ReportView report={reportOf(group, job)} />
+      <Radios
+        group={group}
+        library={library}
+        models={models}
+        port={port}
+        busy={busy}
+        failures={failures}
+        onChanged={onChanged}
+        onLeave={(device) =>
+          share(group, {
+            device_ids: group.radios.map((radio) => radio.device_id).filter((id) => id !== device),
+          })
+        }
+      />
+    </div>
+  );
+}
+
+/** How many radios have the shared codeplug as it is now. */
+function Progress({ group }: { group: CpsGroup }) {
+  const all = group.radios.length;
+  const current = group.radios.filter((radio) => radio.state === "current").length;
+  return (
+    <div className="ml-auto flex w-44 flex-col gap-1.5 pb-1">
+      <span className="font-mono text-2xs text-ink-dim">
+        {current} of {all} up to date
+      </span>
+      <div className="h-1.5 overflow-hidden rounded-inset bg-ok/25">
+        <div
+          className="h-full bg-ok transition-[width] duration-200"
+          style={{ width: `${all === 0 ? 0 : (current / all) * 100}%` }}
+        />
+      </div>
     </div>
   );
 }
 
 /** Only a write to one of this group's radios reports here. */
-function reportOf(group: CpsGroup | undefined, job: CpsJob | null) {
-  const ours = group?.radios.some((radio) => radio.device_id === job?.device_id) === true;
+function reportOf(group: CpsGroup, job: CpsJob | null) {
+  const ours = group.radios.some((radio) => radio.device_id === job?.device_id);
   return ours && job?.kind === "write" ? (job.report ?? null) : null;
 }
 
@@ -196,18 +168,15 @@ function Radios(props: RadiosProps) {
     onSuccess: onChanged,
     ...failures,
   });
-  const current = group.radios.filter((radio) => radio.state === "current").length;
   return (
-    <div className="min-h-0 overflow-auto rounded-control border border-line">
+    <div className="min-h-0 flex-1 overflow-auto">
       <table className="w-full border-collapse">
         <thead className="sticky top-0 bg-panel-3">
           <tr>
             <th className={TABLE_HEAD}>Person</th>
             <th className={TABLE_HEAD}>DMR ID</th>
             <th className={TABLE_HEAD}>Radio</th>
-            <th className={TABLE_HEAD}>
-              {current} of {group.radios.length} up to date
-            </th>
+            <th className={TABLE_HEAD}>State</th>
             <th className={TABLE_HEAD} />
           </tr>
         </thead>
@@ -283,7 +252,7 @@ function RadioRow({
         {state.label}
       </td>
       <td className={CELL}>
-        <div className="flex justify-end gap-1">
+        <div className="flex items-center justify-end gap-2">
           <ConfirmButton
             label="Write"
             size="sm"
@@ -291,7 +260,12 @@ function RadioRow({
             title={`Writes the shared codeplug to the radio on the chosen port as ${owner?.name}`}
             onConfirm={onWrite}
           />
-          <ConfirmButton label="Remove" size="sm" onConfirm={() => onLeave(radio.device_id)} />
+          <ConfirmButton
+            label={`Take ${owner?.name ?? device?.name} out`}
+            size="icon"
+            icon={REMOVE_ICON}
+            onConfirm={() => onLeave(radio.device_id)}
+          />
         </div>
       </td>
     </tr>

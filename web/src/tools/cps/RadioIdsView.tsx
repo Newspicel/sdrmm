@@ -3,10 +3,10 @@ import { Button, Input } from "../../components/BaseControls";
 import { ConfirmButton } from "../../components/ConfirmButton";
 import { BTN_SM, FIELD, TABLE_HEAD } from "../../components/controls";
 import type { Codeplug, CodeplugRadioId, RadioModelDescriptor } from "../../lib/types";
-import { PickEntry } from "./ChannelEditor";
 import { CommitField } from "./CommitField";
 import { MAX_DMR_ID, parseWhole } from "./edit";
 import { entryNames, removed, renamed } from "./entries";
+import { PickEntry, REMOVE_ICON } from "./Inspector";
 
 const CELL = "px-2 py-1 align-middle font-mono text-xs tabular-nums";
 
@@ -26,16 +26,18 @@ export function RadioIdsView({
   const number = parseWhole(text, 1, MAX_DMR_ID);
   const put = (radio_ids: CodeplugRadioId[]) => onSave({ ...codeplug, radio_ids });
   return (
-    <div className="flex flex-col gap-2 p-2">
-      <PickEntry
-        label="Default"
-        value={codeplug.settings?.default_radio_id}
-        names={names}
-        onChange={(default_radio_id) =>
-          onSave({ ...codeplug, settings: { ...codeplug.settings, default_radio_id } })
-        }
-      />
-      <table className="w-full border-collapse">
+    <div className="min-h-0 flex-1 overflow-auto">
+      <div className="w-56 p-3">
+        <PickEntry
+          label="Default"
+          value={codeplug.settings?.default_radio_id}
+          names={names}
+          onChange={(default_radio_id) =>
+            onSave({ ...codeplug, settings: { ...codeplug.settings, default_radio_id } })
+          }
+        />
+      </div>
+      <table className="w-full max-w-xl border-collapse">
         <thead className="bg-panel-3">
           <tr>
             <th className={TABLE_HEAD}>Name</th>
@@ -73,8 +75,9 @@ export function RadioIdsView({
               </td>
               <td className={CELL}>
                 <ConfirmButton
-                  label="Remove"
-                  size="sm"
+                  label={`Remove ${id.name}`}
+                  size="icon"
+                  icon={REMOVE_ICON}
                   onConfirm={() => onSave(removed(codeplug, models, "radio_ids", index))}
                 />
               </td>

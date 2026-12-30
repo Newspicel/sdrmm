@@ -21,6 +21,12 @@ export function parseHz(text: string): number | null {
   return text.trim() !== "" && Number.isFinite(mhz) && mhz > 0 ? Math.round(mhz * 1_000_000) : null;
 }
 
+/** A shift in MHz, signed, or none. */
+export function parseShift(text: string): number | null {
+  const mhz = Number(text.trim().replace(",", ".").replace("−", "-"));
+  return Number.isFinite(mhz) ? Math.round(mhz * 1_000_000) : null;
+}
+
 export function parseWhole(text: string, min: number, max: number): number | null {
   const number = Number(text.trim());
   return /^\d+$/.test(text.trim()) && number >= min && number <= max ? number : null;

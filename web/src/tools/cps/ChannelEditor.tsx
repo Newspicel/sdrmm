@@ -1,8 +1,3 @@
-import type { ReactNode } from "react";
-import { Button } from "../../components/BaseControls";
-import { ConfirmButton } from "../../components/ConfirmButton";
-import { BTN, LABEL } from "../../components/controls";
-import { SearchableSelect } from "../../components/SearchableSelect";
 import { Select } from "../../components/Select";
 import type {
   Codeplug,
@@ -11,13 +6,12 @@ import type {
   RadioModelDescriptor,
 } from "../../lib/types";
 import { CommitField } from "./CommitField";
-import { channelKind, formatMhz, formatTone } from "./cps";
-import { useEntryExtras } from "./EntryExtras";
-import { parseHz, parseTone, parseWhole, withChannel } from "./edit";
-import { copiedChannel, entryNames, removed, renamed } from "./entries";
-import { freeName } from "./settings";
+import { channelKind, formatMhz, formatShiftField, formatTone } from "./cps";
+import { EntryExtras } from "./EntryExtras";
+import { parseHz, parseShift, parseTone, parseWhole, withChannel } from "./edit";
+import { entryNames, removed, renamed } from "./entries";
+import { EntryName, FieldGroup, Labelled, PickEntry } from "./Inspector";
 
-const NONE = "";
 const POWERS: { value: CodeplugPower; label: string }[] = [
   { value: "min", label: "Min" },
   { value: "low", label: "Low" },
@@ -39,15 +33,6 @@ const DMR_ADMIT = [
 
 type Change = (change: Partial<CodeplugChannel>) => void;
 
-export function Labelled({ name, children }: { name: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className={LABEL}>{name}</span>
-      {children}
-    </div>
-  );
-}
-
 export function ChannelEditor({
   codeplug,
   models,
@@ -64,59 +49,51 @@ export function ChannelEditor({
   onPick: (index: number) => void;
 }) {
   const channel = codeplug.channels?.[index];
-  const entry = ["channels", channel?.name] as const;
-  const extras = useEntryExtras({ codeplug, models, modelId, entry, onSave });
-  const add = () => {
-    const name = freeName(channel?.name ?? "Channel", entryNames(codeplug, "channels"));
-    onSave(copiedChannel(codeplug, index, name));
-    onPick(channel === undefined ? 0 : index + 1);
-  };
+  if (channel === undefined) {
+    return null;
+  }
+  const change: Change = (next) => onSave(withChannel(codeplug, index, next));
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-end gap-2">
-        {channel !== undefined && (
-          <Fields
-            codeplug={codeplug}
-            channel={channel}
-            onRename={(text) => {
-              const next = renamed(codeplug, models, "channels", index, text);
-              if (next !== null) {
-                onSave(next);
-              }
-            }}
-            onChange={(change) => onSave(withChannel(codeplug, index, change))}
-          />
-        )}
-        <Button type="button" className={BTN} title="Copies the picked channel" onClick={add}>
-          Add
-        </Button>
-        <ConfirmButton
-          label="Remove"
-          size="md"
-          disabled={channel === undefined}
-          onConfirm={() => {
-            onSave(removed(codeplug, models, "channels", index));
-            onPick(Math.max(0, index - 1));
-          }}
+    <>
+      <EntryName
+        name={channel.name}
+        onRename={(text) => {
+          const next = renamed(codeplug, models, "channels", index, text);
+          if (next !== null) {
+            onSave(next);
+          }
+        }}
+        onRemove={() => {
+          onSave(removed(codeplug, models, "channels", index));
+          onPick(Math.max(0, index - 1));
+        }}
+      />
+      <FrequencyFields channel={channel} onChange={change} />
+      {channel.mode === "dmr" ? (
+        <DmrFields codeplug={codeplug} channel={channel} onChange={change} />
+      ) : (
+        <FmFields channel={channel} onChange={change} />
+      )}
+      <FieldGroup name="Scanning">
+        <PickEntry
+          label="Scan list"
+          value={channel.scan_list}
+          names={entryNames(codeplug, "scan_lists")}
+          onChange={(scan_list) => change({ scan_list })}
         />
-        {extras.button}
-      </div>
-      {extras.cells}
-    </div>
+      </FieldGroup>
+      <EntryExtras
+        codeplug={codeplug}
+        models={models}
+        modelId={modelId}
+        entry={["channels", channel.name]}
+        onSave={onSave}
+      />
+    </>
   );
 }
 
-function Fields({
-  codeplug,
-  channel,
-  onRename,
-  onChange,
-}: {
-  codeplug: Codeplug;
-  channel: CodeplugChannel;
-  onRename: (text: string) => void;
-  onChange: Change;
-}) {
+function FrequencyFields({ channel, onChange }: { channel: CodeplugChannel; onChange: Change }) {
   const frequency = (field: "rx_hz" | "tx_hz") => (text: string) => {
     const hz = parseHz(text);
     if (hz !== null) {
@@ -124,13 +101,11 @@ function Fields({
     }
   };
   return (
-    <>
-      <Labelled name="Name">
-        <CommitField label="Name" className="w-36" value={channel.name} onCommit={onRename} />
-      </Labelled>
+    <FieldGroup name="Frequency">
       <Labelled name="RX MHz">
         <CommitField
           label="RX MHz"
+          className="w-full"
           value={formatMhz(channel.rx_hz)}
           onCommit={frequency("rx_hz")}
         />
@@ -138,14 +113,28 @@ function Fields({
       <Labelled name="TX MHz">
         <CommitField
           label="TX MHz"
+          className="w-full"
           value={formatMhz(channel.tx_hz)}
           onCommit={frequency("tx_hz")}
+        />
+      </Labelled>
+      <Labelled name="Shift MHz">
+        <CommitField
+          label="Shift MHz"
+          className="w-full"
+          value={formatShiftField(channel)}
+          onCommit={(text) => {
+            const shift = parseShift(text);
+            if (shift !== null && channel.rx_hz + shift > 0) {
+              onChange({ tx_hz: channel.rx_hz + shift });
+            }
+          }}
         />
       </Labelled>
       <Labelled name="Mode">
         <Select
           label="Mode"
-          className="w-20"
+          className="w-full"
           value={channelKind(channel)}
           options={[
             { value: "fm", label: "FM" },
@@ -154,19 +143,10 @@ function Fields({
           onChange={(mode) => onChange({ mode })}
         />
       </Labelled>
-      <Labelled name="Power">
-        <Select
-          label="Power"
-          className="w-24"
-          value={channel.power ?? "mid"}
-          options={POWERS}
-          onChange={(power) => onChange({ power })}
-        />
-      </Labelled>
       <Labelled name="Transmit">
         <Select
           label="Transmit"
-          className="w-20"
+          className="w-full"
           value={channel.rx_only === true ? "off" : "on"}
           options={[
             { value: "on", label: "On" },
@@ -175,45 +155,16 @@ function Fields({
           onChange={(transmit) => onChange({ rx_only: transmit === "off" })}
         />
       </Labelled>
-      <PickEntry
-        label="Scan list"
-        value={channel.scan_list}
-        names={entryNames(codeplug, "scan_lists")}
-        onChange={(scan_list) => onChange({ scan_list })}
-      />
-      {channel.mode === "dmr" ? (
-        <DmrFields codeplug={codeplug} channel={channel} onChange={onChange} />
-      ) : (
-        <FmFields channel={channel} onChange={onChange} />
-      )}
-    </>
-  );
-}
-
-export function PickEntry({
-  label,
-  value,
-  names,
-  onChange,
-}: {
-  label: string;
-  value: string | null | undefined;
-  names: readonly string[];
-  onChange: (name: string | null) => void;
-}) {
-  return (
-    <Labelled name={label}>
-      <SearchableSelect
-        label={label}
-        className="w-36"
-        value={value ?? NONE}
-        options={[
-          { value: NONE, label: "None" },
-          ...names.map((name) => ({ value: name, label: name })),
-        ]}
-        onChange={(name) => onChange(name === NONE ? null : name)}
-      />
-    </Labelled>
+      <Labelled name="Power">
+        <Select
+          label="Power"
+          className="w-full"
+          value={channel.power ?? "mid"}
+          options={POWERS}
+          onChange={(power) => onChange({ power })}
+        />
+      </Labelled>
+    </FieldGroup>
   );
 }
 
@@ -231,11 +182,11 @@ function FmFields({
     }
   };
   return (
-    <>
+    <FieldGroup name="FM">
       <Labelled name="Bandwidth">
         <Select
           label="Bandwidth"
-          className="w-28"
+          className="w-full"
           value={channel.bandwidth ?? "narrow"}
           options={[
             { value: "narrow", label: "12.5 kHz" },
@@ -251,7 +202,7 @@ function FmFields({
             <Labelled name={label}>
               <CommitField
                 label={label}
-                className="w-20"
+                className="w-full"
                 placeholder="None"
                 value={channel[field] == null ? "" : formatTone(channel[field])}
                 onCommit={tone(field)}
@@ -263,13 +214,13 @@ function FmFields({
       <Labelled name="Allow TX">
         <Select
           label="Allow TX"
-          className="w-36"
+          className="w-full"
           value={channel.admit ?? "always"}
           options={FM_ADMIT}
           onChange={(admit) => onChange({ admit })}
         />
       </Labelled>
-    </>
+    </FieldGroup>
   );
 }
 
@@ -283,11 +234,11 @@ function DmrFields({
   onChange: Change;
 }) {
   return (
-    <>
+    <FieldGroup name="DMR">
       <Labelled name="Color code">
         <CommitField
           label="Color code"
-          className="w-16"
+          className="w-full"
           value={String(channel.color_code ?? 1)}
           onCommit={(text) => {
             const code = parseWhole(text, 0, 15);
@@ -300,7 +251,7 @@ function DmrFields({
       <Labelled name="Time slot">
         <Select
           label="Time slot"
-          className="w-16"
+          className="w-full"
           value={channel.time_slot ?? "one"}
           options={[
             { value: "one", label: "1" },
@@ -336,12 +287,12 @@ function DmrFields({
       <Labelled name="Allow TX">
         <Select
           label="Allow TX"
-          className="w-36"
+          className="w-full"
           value={channel.admit ?? "always"}
           options={DMR_ADMIT}
           onChange={(admit) => onChange({ admit })}
         />
       </Labelled>
-    </>
+    </FieldGroup>
   );
 }

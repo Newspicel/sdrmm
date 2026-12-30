@@ -40,6 +40,7 @@ async function show(states: GroupRadioState[], port: string, onChanged = vi.fn()
   const panel = await render(
     withQueries(
       <GroupPanel
+        groupId={5}
         library={library(states)}
         models={[MODEL]}
         port={port}

@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect } from "react";
 import { Button } from "../components/BaseControls";
-import { ALERT, BTN, BTN_ROW } from "../components/controls";
+import { BTN, BTN_PRIMARY, BTN_ROW } from "../components/controls";
 import { FilePickButton } from "../components/FilePickButton";
 import { Popover } from "../components/Popover";
+import { ThemeControl } from "../components/ThemeControl";
 import { CPS_LIBRARY_KEY, CPS_PORTS_KEY } from "../lib/api";
 import { CpsPanel } from "../tools/cps/CpsPanel";
 import type { Download } from "./files";
@@ -43,38 +44,48 @@ export function ProgrammerPage({ local }: { local: Local }) {
   useLeaveGuard(local.busy);
   return (
     <div className="flex h-dvh flex-col bg-bg text-ink">
-      <header className="flex items-center gap-4 border-b border-line bg-panel px-3 py-2">
-        <h1 className="font-mono text-sm font-medium">Radio programmer</h1>
-        <span className="flex-1 text-2xs text-ink-faint">Everything stays in this browser</span>
-        <nav className="flex gap-3">
+      <header className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-1.5">
+        <img src="/icon.svg" alt="" className="size-5" />
+        <h1 className="text-sm font-semibold">Radio programmer</h1>
+        <span className="flex-1 pl-2 text-xs text-ink-faint">Everything stays in this browser</span>
+        <nav className="flex gap-4 pr-2">
           {LINKS.map(({ label, href }) => (
             <a key={href} className="text-xs text-ink-dim hover:text-ink" href={href}>
               {label}
             </a>
           ))}
         </nav>
+        <ThemeControl />
       </header>
-      <main className="flex min-h-0 flex-1 flex-col gap-3 p-3">
-        {local.serial === null && (
-          <p className={ALERT}>
-            This browser cannot reach a radio. Use Chrome or Edge on a computer. Codeplugs still
-            open here.
-          </p>
-        )}
-        <div className="min-h-0 flex-1">
-          <CpsPanel
-            renderPortAction={(onPort) => <ConnectButton local={local} onPort={onPort} />}
-            renderLibraryAction={(selected, onSelect) => (
-              <Files local={local} selected={selected} onSelect={onSelect} />
-            )}
-          />
-        </div>
+      {local.serial === null && (
+        <p className="shrink-0 border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-xs text-warn">
+          This browser cannot reach a radio. Use Chrome or Edge on a computer. Codeplugs still open
+          here.
+        </p>
+      )}
+      <main className="min-h-0 flex-1">
+        <CpsPanel
+          renderPortAction={(onPort, picked) => (
+            <ConnectButton local={local} picked={picked} onPort={onPort} />
+          )}
+          renderLibraryAction={(selected, onSelect) => (
+            <Files local={local} selected={selected} onSelect={onSelect} />
+          )}
+        />
       </main>
     </div>
   );
 }
 
-function ConnectButton({ local, onPort }: { local: Local; onPort: (port: string) => void }) {
+function ConnectButton({
+  local,
+  picked,
+  onPort,
+}: {
+  local: Local;
+  picked: boolean;
+  onPort: (port: string) => void;
+}) {
   const queryClient = useQueryClient();
   const connect = useMutation({
     mutationFn: local.pickPort,
@@ -88,7 +99,7 @@ function ConnectButton({ local, onPort }: { local: Local; onPort: (port: string)
   return (
     <Button
       type="button"
-      className={BTN}
+      className={picked ? BTN : BTN_PRIMARY}
       disabled={local.serial === null || connect.isPending}
       title="Asks the browser for the port your radio is on"
       onClick={() => connect.mutate()}
