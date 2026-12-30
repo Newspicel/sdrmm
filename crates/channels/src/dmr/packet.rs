@@ -8,7 +8,9 @@ mod cipher;
 mod service;
 
 pub(crate) use cipher::{PacketCipher, basic};
-pub(crate) use service::{Content, DEFINED_UTF16_LE, HYTERA_SINGLE};
+pub(crate) use service::{
+    Content, DEFINED_UTF16_LE, HYTERA_SINGLE, PORT_TEXT, STANDARD_LINE_BREAK,
+};
 
 pub(crate) const FORMAT_UNIFIED: u8 = 0;
 const FORMAT_RESPONSE: u8 = 1;

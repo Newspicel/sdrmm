@@ -10,9 +10,9 @@ use crate::dmr::{
     air::{data_burst, with_crc},
     packet::{
         DEFINED_UTF16_LE, FORMAT_CONFIRMED, FORMAT_DEFINED, FORMAT_UNCONFIRMED, HYTERA_SINGLE,
-        IPV4_MIN_HEADER, PACKET_CRC_OCTETS, PORT_ID_TEXT_UTF16BE, PORT_TMS, PROTOCOL_UDP,
-        PacketCipher, SAP_IP_PACKET_DATA, SAP_PROPRIETARY, SAP_SHORT_DATA, SAP_UDP_IP_COMPRESSED,
-        UDP_HEADER, basic, block_crc, packet_crc,
+        IPV4_MIN_HEADER, PACKET_CRC_OCTETS, PORT_TEXT, PORT_TMS, PROTOCOL_UDP, PacketCipher,
+        SAP_IP_PACKET_DATA, SAP_PROPRIETARY, SAP_SHORT_DATA, STANDARD_LINE_BREAK, UDP_HEADER,
+        basic, block_crc, packet_crc,
     },
     privacy::MOTOROLA,
 };
@@ -24,7 +24,6 @@ const BLOCK_OCTETS: usize = 12;
 const CONFIRMED_OCTETS: usize = 10;
 const RADIO_NETWORK: u8 = 12;
 const GROUP_NETWORK: u8 = 225;
-const GROUP_NETWORK_ID: u8 = 2;
 const HOPS: u8 = 64;
 /// A message with a second header and no acknowledgement asked for.
 const TMS_FLAGS: u8 = 0xA0;
@@ -40,6 +39,7 @@ pub enum TextFormat {
     Motorola,
     Hytera,
     Standard,
+    Anytone,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +55,7 @@ labelled! {
         Motorola => "Motorola": "TMS over UDP 4007, called M-SMS on many radios",
         Hytera => "Hytera": "Short data, called H-SMS on many radios",
         Standard => "DMR standard": "ETSI TS 102 361-3 text",
+        Anytone => "AnyTone": "DMR standard with the letters as AnyTone radios read them",
     }
     TextDelivery {
         Unconfirmed => "Unconfirmed",
@@ -95,7 +96,8 @@ pub(super) fn text_bursts(
     let (sap, mut packet) = match format {
         TextFormat::Motorola => (SAP_IP_PACKET_DATA, motorola(route, text, id)),
         TextFormat::Hytera => (SAP_SHORT_DATA, hytera(text)),
-        TextFormat::Standard => (SAP_UDP_IP_COMPRESSED, standard(route, text, id)),
+        TextFormat::Standard => (SAP_IP_PACKET_DATA, standard(route, text, id)),
+        TextFormat::Anytone => (SAP_IP_PACKET_DATA, anytone(route, text, id)),
     };
     let cipher = encipher(&mut packet, secret, mi);
     let capacity = if confirmed {
@@ -244,7 +246,7 @@ fn motorola(route: Route, text: &str, id: u16) -> Vec<u8> {
     message.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
     let mut body = (message.len() as u16).to_be_bytes().to_vec();
     body.extend(message);
-    datagram(route, id, &body)
+    datagram(route, id, PORT_TMS, &body)
 }
 
 fn network_address(network: u8, id: u32) -> [u8; 4] {
@@ -252,7 +254,7 @@ fn network_address(network: u8, id: u32) -> [u8; 4] {
     [network, high, middle, low]
 }
 
-fn datagram(route: Route, id: u16, body: &[u8]) -> Vec<u8> {
+fn datagram(route: Route, id: u16, port: u16, body: &[u8]) -> Vec<u8> {
     let network = if route.group {
         GROUP_NETWORK
     } else {
@@ -263,8 +265,8 @@ fn datagram(route: Route, id: u16, body: &[u8]) -> Vec<u8> {
     let udp_length = (UDP_HEADER + body.len()) as u16;
 
     let mut udp = Vec::with_capacity(UDP_HEADER + body.len());
-    udp.extend(PORT_TMS.to_be_bytes());
-    udp.extend(PORT_TMS.to_be_bytes());
+    udp.extend(port.to_be_bytes());
+    udp.extend(port.to_be_bytes());
     udp.extend(udp_length.to_be_bytes());
     udp.extend([0, 0]);
     udp.extend_from_slice(body);
@@ -297,11 +299,15 @@ fn internet_checksum(parts: &[&[u8]]) -> u16 {
 }
 
 fn standard(route: Route, text: &str, id: u16) -> Vec<u8> {
-    let mut packet = id.to_be_bytes().to_vec();
-    packet.push(if route.group { GROUP_NETWORK_ID } else { 0 });
-    packet.extend([PORT_ID_TEXT_UTF16BE; 2]);
-    packet.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
-    packet
+    let body: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    datagram(route, id, PORT_TEXT, &body)
+}
+
+/// A line break high octet first, then the text and a null low octet first.
+fn anytone(route: Route, text: &str, id: u16) -> Vec<u8> {
+    let mut body = STANDARD_LINE_BREAK.to_vec();
+    body.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    datagram(route, id, PORT_TEXT, &body)
 }
 
 #[cfg(test)]
@@ -328,6 +334,27 @@ mod tests {
         let udp = &REGISTRATION[20..40];
         let pseudo = [0, PROTOCOL_UDP, 0, 20];
         assert_eq!(internet_checksum(&[&ip[12..20], &pseudo, udp]), 0);
+    }
+
+    /// The IPv4 packet of a text an `AnyTone` AT-D890UV sent, but for the parts an identifier,
+    /// a lifetime and their checksums differ in.
+    #[test]
+    fn a_text_for_an_anytone_is_laid_out_as_it_sends_its_own() {
+        const HELLO: [u8; 18] = [
+            0x00, 0x0D, 0x00, 0x0A, 0x48, 0x00, 0x65, 0x00, 0x6C, 0x00, 0x6C, 0x00, 0x6F, 0x00,
+            0x21, 0x00, 0x00, 0x00,
+        ];
+        let route = Route {
+            color_code: 5,
+            group: false,
+            to: 7001,
+            from: 1498,
+        };
+        let packet = anytone(route, "Hello!", 0);
+        assert_eq!(packet.len(), 46);
+        assert_eq!(packet[12..20], [0x0C, 0, 0x05, 0xDA, 0x0C, 0, 0x1B, 0x59]);
+        assert_eq!(packet[20..24], [0x13, 0x98, 0x13, 0x98]);
+        assert_eq!(packet[28..], HELLO);
     }
 
     #[test]

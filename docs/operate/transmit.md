@@ -39,7 +39,7 @@ Set Device **Use** to **Send** or **Both** (**Receive** never keys TX). TX gain 
 - **DMR voice:** as Voice, with **DMR** as the encoder. Set **My ID** first: nothing is sent without one.
   - **Mode:** **Simplex**, **Dual slot** (direct, two calls on one frequency) or **Repeater** (a continuous two-slot downlink, heard by radios on a repeater channel). It cannot talk through someone else's repeater.
   - **Privacy:** **Basic** (key 1 to 255, as in the radio) **Enhanced** (ARC4, DES, AES-128, AES-256 by key length) or **Other brand** (Anytone, Baofeng, Connect Systems, Hytera Basic, Kenwood, Retevis, TYT). Not allowed on amateur bands.
-- **DMR data:** sends a text, call alert or radio check. Set **Format** to the text service the other radio uses: **Motorola**, **Hytera** or **DMR standard**. **Privacy** encrypts texts, not alerts and checks.
+- **DMR data:** sends a text, call alert or radio check. Set **Format** to the text service the other radio uses: **Motorola**, **Hytera**, **DMR standard** or, for AnyTone radios set to DMR standard, **AnyTone**. **Privacy** encrypts texts, not alerts and checks.
 - **Sound file:** `Audio file audio → Encoder → Transmitter → Device`. Arm, then press **Play**. Raise **Timeout** for files longer than 3 minutes.
 - **Waveform:** single tone, two tones, linear sweep, or band noise with ramped edges. Use **Play**/**Stop**. To transmit an IQ file, wire a Recording Device to Transmitter.
 - **ISM pulses (own devices, contained link):** OOK or 2-FSK. Replays logged ISM codes, custom pulse/gap lists (µs), or a de Bruijn sequence.

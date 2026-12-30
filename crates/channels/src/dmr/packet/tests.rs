@@ -295,6 +295,35 @@ fn a_text_to_a_hytera_dispatcher_is_read() {
     );
 }
 
+/// The blocks an `AnyTone` AT-D890UV sent as a DMR standard text.
+#[test]
+fn a_standard_text_from_an_anytone_is_read() {
+    let packet = assembled(
+        &[
+            "4500002e000000000111808d",
+            "0c0005da0c001b5913981398",
+            "001a8a3e000d000a48006500",
+            "6c006c006f00210000000000",
+            "00000000000000004c3dbb29",
+        ],
+        header(SAP_IP_PACKET_DATA, 5, 10, false),
+    );
+    assert!(packet.whole, "the checksum did not come out");
+    assert_eq!(text_of(packet.content()), "Hello!");
+}
+
+#[test]
+fn a_standard_text_is_read_big_endian() {
+    for (body, said) in [
+        ("00480069", "Hi"),
+        ("000d000a00480069", "Hi"),
+        ("4f60597d", "你好"),
+    ] {
+        let packet = datagram_of(5016, 5016, &bytes(body));
+        assert_eq!(text_of(content_of(SAP_IP_PACKET_DATA, packet)), said);
+    }
+}
+
 /// A confirmed rate 3/4 block a Hytera radio sent, checksums and all.
 #[test]
 fn a_hytera_short_text_off_the_air_is_read() {

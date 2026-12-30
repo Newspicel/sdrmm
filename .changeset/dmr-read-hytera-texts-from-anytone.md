@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-DMR: read Hytera texts from AnyTone radios
+DMR: read Hytera and DMR standard texts from AnyTone radios

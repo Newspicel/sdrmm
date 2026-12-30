@@ -417,7 +417,7 @@ fn sent(settings: &DmrDataSettings, message: &serde_json::Value) -> Vec<Sample> 
     burst(&mut tx)
 }
 
-const FORMATS: [&str; 3] = ["motorola", "hytera", "standard"];
+const FORMATS: [&str; 4] = ["motorola", "hytera", "standard", "anytone"];
 const SAID: &str = "Tor 3 öffnen, bitte";
 
 fn read(frames: &[DvFrame]) -> &DvFrame {

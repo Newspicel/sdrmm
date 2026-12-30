@@ -9,7 +9,7 @@ const PORT_LRRP: u16 = 4001;
 const PORT_LOCATION_INTERFACE: u16 = 4004;
 pub(super) const PORT_ARS: u16 = 4005;
 const PORT_VERTEX_TEXT: u16 = 5007;
-const PORT_TEXT_UTF16BE: u16 = 5016;
+pub(crate) const PORT_TEXT: u16 = 5016;
 
 const PORT_ID_EXTENDED: u8 = 0;
 const PORT_ID_LOCATION_INTERFACE: u8 = 2;
@@ -26,6 +26,9 @@ const HYTERA_PART: [u8; 2] = [1, 0];
 const HYTERA_BLANK: [u8; 2] = [0, 0];
 /// The highest value a decimal digit, `*` or `#` is stored as.
 const LAST_DIGIT: u8 = 11;
+
+/// What `AnyTone` radios put ahead of a text by the DMR standard.
+pub(crate) const STANDARD_LINE_BREAK: [u8; 4] = [0, b'\r', 0, b'\n'];
 
 /// What the octets of a packet turn out to say.
 pub(crate) enum Content {
@@ -150,7 +153,7 @@ pub(super) fn compressed(data: &[u8]) -> Content {
                 *at += 2;
                 Some(port)
             }
-            PORT_ID_TEXT_UTF16BE => Some(PORT_TEXT_UTF16BE),
+            PORT_ID_TEXT_UTF16BE => Some(PORT_TEXT),
             PORT_ID_LOCATION_INTERFACE => Some(PORT_LOCATION_INTERFACE),
             _ => None,
         }
@@ -171,8 +174,8 @@ fn datagram(source_port: u16, destination_port: u16, body: &[u8]) -> Content {
         from_tms(body)
     } else if ports.contains(&PORT_LRRP) {
         from_lrrp(body)
-    } else if ports.contains(&PORT_TEXT_UTF16BE) {
-        text(utf16(body, true))
+    } else if ports.contains(&PORT_TEXT) {
+        text(from_standard_text(body))
     } else if ports.contains(&PORT_HYTERA_TEXT) {
         from_hytera_text(body)
     } else if ports.contains(&PORT_VERTEX_TEXT) {
@@ -239,6 +242,20 @@ fn from_tms(body: &[u8]) -> Option<Content> {
         rest = &rest[rest.len() % 2..];
     }
     text(utf16(rest, false))
+}
+
+/// A text by the DMR standard, which is big endian; `AnyTone` radios send its letters low octet
+/// first after a big endian line break.
+fn from_standard_text(body: &[u8]) -> Option<String> {
+    let body = body.strip_prefix(&STANDARD_LINE_BREAK).unwrap_or(body);
+    let blank = |octet: usize| {
+        body.as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|unit| unit[octet] == 0 && unit[1 - octet] != 0)
+            .count()
+    };
+    utf16(body, blank(0) >= blank(1))
 }
 
 /// Hytera's text service between radios and a dispatcher: a frame around a request number, two
