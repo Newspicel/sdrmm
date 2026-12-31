@@ -7339,9 +7339,9 @@ dependencies = [
 
 [[package]]
 name = "nusb"
-version = "0.2.10"
+version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31ec5c8ca04dd57425f76c853f89f207805eb549e1ea9bff3c544de469590d20"
+checksum = "2df4e0fe9f44010e2093d0f235c57d2158a0a0992f04bb84994f4f67059c3159"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",

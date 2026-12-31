@@ -237,7 +237,7 @@ mime_guess = "2"
 # Device backends
 # Reads the USB bus without opening devices, so a hotplug check cannot disturb a running stream
 # or wake the vendor SoapySDR modules.
-nusb = "0.2.10"
+nusb = "0.2.11"
 # SoapySDR, the SDRplay API, the CR-8 library, the Aaronia RTSA API, the Tektronix RSA API and
 # the Signal Hound APIs
 # are all resolved at runtime from wherever their installers put them, so nothing here links or
