@@ -350,7 +350,7 @@ fn opening_reads_the_capability_set_off_the_properties_it_asked_for() {
     assert_eq!(device.settings().center_hz, Some(100e6));
     assert_eq!(device.settings().sample_rate, Some(2e6));
     assert_eq!(device.settings().antenna.as_deref(), Some("Antenna A"));
-    assert_eq!(device.settings().gain("LNA"), Some(4.0));
+    assert_eq!(device.settings().gain("LNA"), Some(5.0));
     assert_eq!(
         device.settings().bandwidth,
         Some(BandwidthSetting::Manual { hz: 12_500.0 })
@@ -537,7 +537,7 @@ fn a_retune_while_streaming_reaches_the_server() {
             center_hz: Some(144_800_000.0),
             antenna: Some("Antenna B".to_string()),
             bandwidth: Some(BandwidthSetting::Manual { hz: 25_000.0 }),
-            gains: vec![GainValue::new(GainKind::Lna, 2.0)],
+            gains: vec![GainValue::new(GainKind::Lna, 7.0)],
             ..DeviceSettings::default()
         })
         .expect("retunes");
@@ -570,7 +570,7 @@ fn a_retune_while_streaming_reaches_the_server() {
         .then_some(())
     });
     assert_eq!(device.settings().center_hz, Some(144_800_000.0));
-    assert_eq!(device.settings().gain("LNA"), Some(2.0));
+    assert_eq!(device.settings().gain("LNA"), Some(7.0));
     assert_eq!(
         device.settings().bandwidth,
         Some(BandwidthSetting::Manual { hz: 25_000.0 })

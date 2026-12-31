@@ -128,7 +128,7 @@ impl SdrConnectStream {
                     if overloaded {
                         tracing::warn!(
                             tuner = self.tuner.name(),
-                            "SDRconnect reports the receiver's ADC is overloading; reduce the RF gain"
+                            "SDRconnect reports the receiver's ADC is overloading; lower the LNA slider"
                         );
                     } else {
                         tracing::info!("the SDRconnect receiver is no longer overloading");

@@ -76,6 +76,12 @@ fn lna_stage(snapshot: &Snapshot, steerable: bool) -> Option<GainStage> {
     })
 }
 
+/// `SDRconnect` counts LNA states down from full gain and every slider here counts up to it, so
+/// one mirrors the other. The same step goes both ways.
+fn mirrored(range: Range, step: f64) -> f64 {
+    range.min + range.max - step.round()
+}
+
 fn filter_range(snapshot: &Snapshot) -> Option<Range> {
     let widest = snapshot
         .number(Property::DemodMaxBandwidth)
@@ -371,8 +377,10 @@ impl Remote {
     pub(crate) fn wire(&self, caps: &Capabilities) -> DeviceSettings {
         let gains = self
             .lna_state
-            .filter(|_| caps.stage(GainKind::Lna.name()).is_some())
-            .map(|state| GainValue::new(GainKind::Lna, state as f64))
+            .zip(caps.stage(GainKind::Lna.name()))
+            .map(|(state, stage)| {
+                GainValue::new(GainKind::Lna, mirrored(stage.range, state as f64))
+            })
             .into_iter()
             .collect();
         let bandwidth = self
@@ -523,18 +531,18 @@ fn apply_gain(
 ) -> Result<(), DeviceError> {
     let stage = caps.stage(&gain.stage).ok_or_else(|| {
         DeviceError::Unsupported(format!(
-            "gain stage {}: this receiver's RF gain is the {} state",
+            "gain stage {}: this receiver's RF gain is the {} step",
             gain.stage,
             GainKind::Lna.name()
         ))
     })?;
     if !gain.value_db.is_finite() || !stage.range.holds(gain.value_db) {
         return Err(DeviceError::Unsupported(format!(
-            "gain stage {}: {} is not a state in {}..{}",
+            "gain stage {}: {} is not a step in {}..{}",
             gain.stage, gain.value_db, stage.range.min, stage.range.max
         )));
     }
-    let state = gain.value_db.round();
+    let state = mirrored(stage.range, gain.value_db);
     next.lna_state = Some(state as u64);
     batch.push(Command::Set(Property::LnaState, state.to_string()));
     Ok(())
@@ -664,9 +672,9 @@ mod tests {
         }
     }
 
-    fn lna(state: f64) -> DeviceSettings {
+    fn lna(step: f64) -> DeviceSettings {
         DeviceSettings {
-            gains: vec![GainValue::new(GainKind::Lna, state)],
+            gains: vec![GainValue::new(GainKind::Lna, step)],
             ..DeviceSettings::default()
         }
     }
@@ -785,14 +793,26 @@ mod tests {
     }
 
     #[test]
-    fn the_lna_state_becomes_the_property_the_api_names() {
+    fn more_gain_on_the_slider_is_a_lower_lna_state() {
         let (caps, remote) = opened(true);
-        let (next, batch) = validate(&lna(2.0), &caps, &remote).expect("a state");
+        for (step, state) in [(0.0, "9"), (9.0, "0")] {
+            let (_, batch) = validate(&lna(step), &caps, &remote).expect("a step");
+            assert_eq!(
+                batch,
+                vec![Command::Set(Property::LnaState, state.to_string())]
+            );
+        }
+    }
+
+    #[test]
+    fn the_lna_step_becomes_the_property_the_api_names() {
+        let (caps, remote) = opened(true);
+        let (next, batch) = validate(&lna(7.0), &caps, &remote).expect("a step");
         assert_eq!(
             batch,
             vec![Command::Set(Property::LnaState, "2".to_string())]
         );
-        assert_eq!(next.wire(&caps).gain(GainKind::Lna.name()), Some(2.0));
+        assert_eq!(next.wire(&caps).gain(GainKind::Lna.name()), Some(7.0));
         assert!(
             next.replay()
                 .contains(&Command::Set(Property::LnaState, "2".to_string()))
@@ -823,7 +843,7 @@ mod tests {
                 .find(|value| value.name == name)
                 .map(|value| value.value.clone())
         };
-        assert_eq!(wire.gain(GainKind::Lna.name()), Some(4.0));
+        assert_eq!(wire.gain(GainKind::Lna.name()), Some(5.0));
         assert_eq!(
             wire.bandwidth,
             Some(BandwidthSetting::Manual { hz: 12_500.0 })

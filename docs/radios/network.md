@@ -23,7 +23,7 @@ If **Lost** climbs, lower the sample rate or use wired Ethernet.
 
 Connects to an SDRplay RSP over the [SDRconnect](https://www.sdrplay.com/sdrconnect/) WebSocket API (`SDRconnect_headless --websocket_port=5454`) without installing the local SDRplay API. Append `/secondary` for RSPduo's second tuner.
 
-- **LNA** sets LNA state (lower number = more gain; no IF gain). Exposes Device VFO, Filter, Receiver, Network mode, Device profile, and remote Recording.
+- **LNA** sets RF gain (right = more gain; SDRconnect counts its LNA states the other way; no IF gain). Exposes Device VFO, Filter, Receiver, Network mode, Device profile, and remote Recording.
 
 **nRSP-ST:** needs firmware 1.0.23+. Enable the WebSocket API under streaming in nRSP Administrator, then enter `wss://user:password@host`. The first connection trusts the receiver's certificate; if it changes later, SDRmm refuses to connect until you remove the radio and add it again.
 
