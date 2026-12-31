@@ -1415,6 +1415,29 @@ async fn wait_for_recorded_samples(engine: &Engine, ds: u32, min: u64) -> Record
     }
 }
 
+/// Blocks queued before a restart still count as recorded after it, so only the live meta tells
+/// that the writer reached the new stream.
+async fn wait_for_recorded_seam(engine: &Engine, dir: &Path, ds: u32) {
+    let file = wait_for_recorded_samples(engine, ds, 0).await.file;
+    let live = dir.join(format!("{file}.sigmf-meta.live"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let seamed = std::fs::read(&live)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<sdrmm_recorder::SigmfMeta>(&json).ok())
+            .is_some_and(|meta| meta.captures.iter().any(|c| c.global_index.is_some()));
+        if seamed {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never showed a seam",
+            live.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn wait_for_baseband_samples(engine: &Engine, ds: u32, ch: u32, min: u64) -> RecordingStatus {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

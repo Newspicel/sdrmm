@@ -241,7 +241,7 @@ async fn an_iq_recording_carries_on_across_a_runtime_restart_and_marks_the_seam(
     let before = recorded_past(&engine, ds, 0).await;
 
     engine.restart_lanes(ds).expect("restarted");
-    recorded_past(&engine, ds, before + 100_000).await;
+    wait_for_recorded_seam(&engine, dir.path(), ds).await;
     let finalized = engine.stop_recording(ds).expect("stopped");
 
     assert_eq!(finalized.error, None);

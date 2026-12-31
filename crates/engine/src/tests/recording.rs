@@ -231,7 +231,7 @@ async fn a_recording_waits_out_a_device_fault_and_carries_on_at_a_seam() {
         engine.snapshot().device_sets[0].status,
         DeviceSetStatus::Running
     );
-    wait_for_recorded_samples(&engine, ds, held.samples + 10_000).await;
+    wait_for_recorded_seam(&engine, dir.path(), ds).await;
     let finalized = engine.stop_recording(ds).unwrap();
 
     assert_eq!(finalized.error, None);
