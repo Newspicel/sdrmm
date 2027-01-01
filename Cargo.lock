@@ -231,6 +231,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -415,7 +416,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -3384,7 +3385,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4825,7 +4826,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -6755,7 +6756,7 @@ dependencies = [
  "mio",
  "nix 0.31.4",
  "serialport",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7226,7 +7227,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9128,7 +9129,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.5",
  "rustls 0.23.49",
- "socket2 0.6.7",
+ "socket2 0.5.10",
  "thiserror 2.0.24",
  "tokio",
  "tracing",
@@ -9167,9 +9168,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.7",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10422,7 +10423,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10687,8 +10688,8 @@ dependencies = [
  "sdrmm-test-support",
  "serde",
  "serde_json",
- "xng-acars",
- "xng-types",
+ "xng-acars 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -10725,7 +10726,7 @@ dependencies = [
  "xng-mode-iridium",
  "xng-mode-stdc",
  "xng-mode-vdl2",
- "xng-types",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -10802,7 +10803,7 @@ dependencies = [
  "sdrmm-test-support",
  "sdrmm-wire",
  "serde_json",
- "xng-types",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -13131,10 +13132,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -16013,7 +16014,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -16514,7 +16515,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -16780,7 +16781,21 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "xng-types",
+ "xng-types 0.35.8",
+]
+
+[[package]]
+name = "xng-acars"
+version = "0.48.0"
+source = "git+https://github.com/airframesio/xng?tag=v0.48.0#91f846f012db8f5078308971770775d5639169e6"
+dependencies = [
+ "base64 0.22.1",
+ "crc",
+ "miniz_oxide 0.8.9",
+ "regex",
+ "serde",
+ "serde_json",
+ "xng-types 0.48.0",
 ]
 
 [[package]]
@@ -16794,18 +16809,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "xng-dsp"
+version = "0.48.0"
+source = "git+https://github.com/airframesio/xng?tag=v0.48.0#91f846f012db8f5078308971770775d5639169e6"
+dependencies = [
+ "crc",
+ "num-complex",
+ "rustfft",
+]
+
+[[package]]
 name = "xng-mode-aero"
-version = "0.35.8"
-source = "git+https://github.com/airframesio/xng?tag=v0.35.8#c8e0f9ce74cdb1f2c2d8a444e82d439fd57ef9cb"
+version = "0.48.0"
+source = "git+https://github.com/airframesio/xng?tag=v0.48.0#91f846f012db8f5078308971770775d5639169e6"
 dependencies = [
  "chrono",
  "num-complex",
+ "rayon",
  "rustfft",
  "serde",
  "serde_json",
- "xng-acars",
- "xng-dsp",
- "xng-types",
+ "xng-acars 0.48.0",
+ "xng-dsp 0.48.0",
+ "xng-types 0.48.0",
 ]
 
 [[package]]
@@ -16817,8 +16843,8 @@ dependencies = [
  "num-complex",
  "serde",
  "serde_json",
- "xng-dsp",
- "xng-types",
+ "xng-dsp 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -16830,9 +16856,9 @@ dependencies = [
  "num-complex",
  "serde",
  "serde_json",
- "xng-acars",
- "xng-dsp",
- "xng-types",
+ "xng-acars 0.35.8",
+ "xng-dsp 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -16847,9 +16873,9 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
- "xng-acars",
- "xng-dsp",
- "xng-types",
+ "xng-acars 0.35.8",
+ "xng-dsp 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -16862,8 +16888,8 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
- "xng-dsp",
- "xng-types",
+ "xng-dsp 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
@@ -16875,15 +16901,26 @@ dependencies = [
  "num-complex",
  "serde",
  "serde_json",
- "xng-acars",
- "xng-dsp",
- "xng-types",
+ "xng-acars 0.35.8",
+ "xng-dsp 0.35.8",
+ "xng-types 0.35.8",
 ]
 
 [[package]]
 name = "xng-types"
 version = "0.35.8"
 source = "git+https://github.com/airframesio/xng?tag=v0.35.8#c8e0f9ce74cdb1f2c2d8a444e82d439fd57ef9cb"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "xng-types"
+version = "0.48.0"
+source = "git+https://github.com/airframesio/xng?tag=v0.48.0#91f846f012db8f5078308971770775d5639169e6"
 dependencies = [
  "chrono",
  "serde",
