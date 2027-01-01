@@ -279,7 +279,7 @@ ffmpeg-the-third = { version = "6.0.0", default-features = false, features = ["c
 songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "twilight", "rustls", "receive", "tws"] }
 twilight-gateway = { version = "0.17.1", default-features = false, features = ["rustls-native-roots"] }
 twilight-http = { version = "0.17.1", default-features = false, features = ["rustls-webpki-roots"] }
-twilight-model = "0.17.1"
+twilight-model = "0.18.0"
 tsclient-rs = "0.3.3"
 
 # Matrix voice
