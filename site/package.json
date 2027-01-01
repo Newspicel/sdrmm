@@ -14,8 +14,8 @@
   },
   "dependencies": {
     "@astrojs/react": "^7.1.11",
-    "@fontsource-variable/jetbrains-mono": "6.0.0",
-    "astro": "^7.5.3",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "astro": "^7.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
