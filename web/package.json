@@ -20,8 +20,8 @@
     "format": "biome check --write ."
   },
   "dependencies": {
-    "@fontsource-variable/jetbrains-mono": "6.0.0",
-    "@tanstack/react-query": "5.108.10",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
+    "@tanstack/react-query": "5.109.0",
     "@ui-sdk/core": "0.1.0-beta.26",
     "@ui-sdk/react": "0.1.0-beta.26",
     "@xyflow/react": "^13.1.0",
@@ -48,7 +48,7 @@
     "@vitejs/plugin-react": "6.4.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "happy-dom": "21.0.4",
-    "oxlint": "1.99.0",
+    "oxlint": "1.100.0",
     "oxlint-tsgolint": "7.1.2000",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
